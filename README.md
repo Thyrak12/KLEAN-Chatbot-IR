@@ -238,7 +238,8 @@ In **Phase 8**, the complete application was encapsulated into a unified search 
 3. **RESTful Endpoints**:
    - `GET  /api/v1/search?q={query}&algorithm={hybrid|bm25|tfidf|vector|boolean}&category={cat}&district={dist}`: Fast query param search.
    - `POST /api/v1/search`: Structured JSON body search with advanced filtering.
-   - `POST /api/v1/chat`: Conversational RAG recommendation endpoint returning grounded answers and cited source cards.
+   - `POST /api/v1/chat` routes greetings, restaurant requests, follow-ups, and unrelated messages before retrieval. It returns the intent, answer, and any restaurant sources.
+   - `/ws/chat` streams chat responses. REST and WebSocket clients can send a `history` array of prior messages in chronological order. Each message includes `role` and `content`, and assistant messages can include `source_ids` from an earlier response. The server uses up to 12 recent messages and looks up source IDs in the restaurant database. The browser sends the active chat's history automatically.
    - `GET  /api/v1/restaurants/{id}`: Detailed restaurant record lookup.
    - `GET  /api/v1/stats`: Corpus and vocabulary analytics.
    - `GET  /health`: Health monitoring endpoint.

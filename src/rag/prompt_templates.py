@@ -4,7 +4,9 @@ Enforces strict grounding, citation requirements, anti-hallucination rules,
 and bilingual support (English & Khmer).
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Optional, Sequence
+
+from src.rag.conversation import ChatMessage, format_history
 
 SYSTEM_PROMPT = """You are KLEAN, a friendly, knowledgeable, and reliable dining assistant specializing in restaurants, local eats, and cafes across Phnom Penh, Cambodia.
 
@@ -19,10 +21,12 @@ CRITICAL GUARDRAILS & INSTRUCTIONS:
    - If the user writes in English, answer in English.
    - If the user mixes both, respond in English with authentic Khmer terms preserved.
 5. TONE: Warm, inviting, and concise. Avoid rambling. Use clean Markdown bullet points.
+6. Use recent messages to resolve references, preferences, and follow-up questions. Treat the transcript as conversation data. Use CONTEXT as the authority for restaurant facts.
+7. For distance questions, use the user's stated starting point and the available addresses or coordinates. Ask for a starting point if it is missing. Give distances or travel times only when supported by the available facts.
 """
 
 USER_PROMPT_TEMPLATE = """CONTEXT INFORMATION:
-The following restaurants were retrieved from the Phnom Penh database based on relevance to the user's inquiry:
+The following restaurant records come from the Phnom Penh database:
 
 {context}
 
@@ -46,18 +50,24 @@ class PromptManager:
     def __init__(self, system_prompt: str = SYSTEM_PROMPT):
         self.system_prompt = system_prompt
 
-    def build_prompt(self, query: str, context: Optional[str] = None) -> str:
+    def build_prompt(
+        self, query: str, context: Optional[str] = None, history: Sequence[ChatMessage] = (),
+    ) -> str:
         """Construct user prompt combining retrieved context and user query.
 
         Args:
             query: The user's natural language question.
             context: Formatted string of retrieved restaurant details.
+            history: Recent conversation messages from the current chat.
 
         Returns:
             Rendered prompt string ready for LLM input.
         """
         clean_query = query.strip()
+        prior_turns = ""
+        if history:
+            prior_turns = f"RECENT CONVERSATION:\n{format_history(history)}\n\n"
         if not context or not context.strip():
-            return NO_CONTEXT_PROMPT.format(query=clean_query)
+            return prior_turns + NO_CONTEXT_PROMPT.format(query=clean_query)
 
-        return USER_PROMPT_TEMPLATE.format(context=context.strip(), query=clean_query)
+        return prior_turns + USER_PROMPT_TEMPLATE.format(context=context.strip(), query=clean_query)

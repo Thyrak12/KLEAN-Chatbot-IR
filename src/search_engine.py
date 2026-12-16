@@ -8,13 +8,14 @@ with structured metadata pre/post-filtering.
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from src.embeddings.embedding_model import EmbeddingModel
 from src.embeddings.vector_store import VectorStore
 from src.indexing.inverted_index import InvertedIndex
 from src.preprocessing.text_preprocessing import TextPreprocessor
 from src.rag.context_builder import ContextBuilder
+from src.rag.conversation import ChatMessage
 from src.rag.llm_client import BaseLLMClient, get_llm_client
 from src.rag.prompt_templates import PromptManager
 from src.rag.rag_pipeline import RAGPipeline
@@ -230,9 +231,10 @@ class SearchEngine:
         query: str,
         top_k: int = 3,
         temperature: float = 0.3,
+        history: Sequence[ChatMessage] = (),
     ) -> Dict[str, Any]:
         """Conversational recommendation using the grounded RAG pipeline."""
-        return self.rag_pipeline.ask(query=query, top_k=top_k, temperature=temperature)
+        return self.rag_pipeline.ask(query=query, top_k=top_k, temperature=temperature, history=history)
 
     def stream_chat(
         self,
@@ -240,6 +242,7 @@ class SearchEngine:
         top_k: int = 3,
         temperature: float = 0.3,
         max_tokens: int = 1000,
+        history: Sequence[ChatMessage] = (),
     ) -> Tuple[List[Dict[str, Any]], Iterator[str], Dict[str, Any]]:
         """Stream a conversational recommendation using the final hybrid retrieval system + LLM."""
         return self.rag_pipeline.stream_ask(
@@ -247,6 +250,7 @@ class SearchEngine:
             top_k=top_k,
             temperature=temperature,
             max_tokens=max_tokens,
+            history=history,
         )
 
     def get_restaurant(self, doc_id: int) -> Optional[Dict[str, Any]]:

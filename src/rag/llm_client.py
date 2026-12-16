@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, Iterator, List, Optional
 import requests
@@ -351,6 +352,14 @@ class MockLLMClient(BaseLLMClient):
 
         if not extracted_names:
             return "Here are the verified restaurant recommendations based on your query."
+
+        latest_question = prompt.rpartition("USER QUESTION:\n")[2].partition("\n")[0]
+        if re.fullmatch(
+            r"which (?:(?:one|restaurant|place) )?is (?:closer|closest)[?!.]*",
+            latest_question,
+            flags=re.IGNORECASE,
+        ):
+            return "What location should I use as your starting point to compare these restaurants?"
 
         items_str = "\n".join(f"- **{name}**" for name in extracted_names[:3])
         return (

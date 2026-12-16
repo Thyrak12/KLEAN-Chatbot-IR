@@ -929,12 +929,14 @@
   <script>
     // ================= STATE & CONFIG =================
     const STORAGE_KEY = "klean_chat_sessions_v2";
+    const HISTORY_LIMIT = 12;
+    const HISTORY_CONTENT_LIMIT = 2000;
     let sessions = [];
     let currentSessionId = null;
     let ws = null;
     let isGenerating = false;
-    let currentStreamingBubble = null;
     let currentStreamingText = "";
+    let currentStreamingSources = [];
     let map = null;
     let mapMarkers = [];
 
@@ -957,6 +959,7 @@
       ws.onclose = () => {
         dot.classList.add("disconnected");
         text.innerText = "Reconnecting...";
+        if (isGenerating) showStreamingError("Connection lost. Please try again.");
         setTimeout(initWebSocket, 2000);
       };
 
@@ -981,14 +984,14 @@
       } else if (msg.type === "status") {
         updateStreamingStatus(msg.message);
       } else if (msg.type === "sources") {
+        currentStreamingSources = msg.data;
         renderSourceCards(msg.data, msg.retrieval_method);
       } else if (msg.type === "chunk") {
         appendStreamChunk(msg.content);
       } else if (msg.type === "done") {
         finishStreaming(msg);
       } else if (msg.type === "error") {
-        appendStreamChunk(`\n\n> ⚠️ **Error:** ${msg.message}`);
-        finishStreaming({ latency_ms: 0 });
+        showStreamingError(msg.message);
       }
     }
 
@@ -1018,6 +1021,7 @@
     }
 
     function createNewSession() {
+      if (isGenerating) return;
       const newSession = {
         id: "sess_" + Date.now(),
         title: "New conversation",
@@ -1070,6 +1074,7 @@
     }
 
     function deleteSession(sessionId) {
+      if (isGenerating) return;
       sessions = sessions.filter(s => s.id !== sessionId);
       if (sessions.length === 0) {
         createNewSession();
@@ -1082,6 +1087,7 @@
     }
 
     function clearAllSessions() {
+      if (isGenerating) return;
       if (confirm("Clear all conversations?")) {
         sessions = [];
         localStorage.removeItem(STORAGE_KEY);
@@ -1107,7 +1113,7 @@
           if (msg.role === "user") {
             appendUserBubble(msg.content, false);
           } else {
-            appendAssistantBubble(msg.content, msg.sources, msg.latency_ms, false);
+            appendAssistantBubble(msg.content, msg.sources, msg.latency_ms, msg.retrieval_method);
           }
         });
       }
@@ -1147,7 +1153,7 @@
         <div class="message-bubble">
           <div class="chat-status-indicator" id="current-status-badge">
             <div class="status-spinner"></div>
-            <span id="current-status-text">Searching Phnom Penh restaurants with Hybrid IR...</span>
+            <span id="current-status-text">Preparing your reply…</span>
           </div>
           <div class="sources-container" id="current-sources-container" style="display:none;"></div>
           <div class="prose" id="current-prose-content"></div>
@@ -1157,8 +1163,8 @@
       `;
 
       container.appendChild(row);
-      currentStreamingBubble = row;
       currentStreamingText = "";
+      currentStreamingSources = [];
       scrollToBottom();
     }
 
@@ -1186,7 +1192,7 @@
             <div class="source-mini-category">${escapeHtml(s.category || 'Restaurant')}</div>
             <div class="source-mini-address">${escapeHtml(s.address || 'Phnom Penh')}</div>
             <div class="source-mini-actions">
-              <span class="source-score-badge">Score: ${s.score || '0.00'}</span>
+              ${s.score == null ? '' : `<span class="source-score-badge">Score: ${s.score}</span>`}
               <button class="source-mini-btn" onclick="focusRestaurantOnMap(${s.latitude}, ${s.longitude}, '${escapeJs(s.name)}', '${escapeJs(s.address || '')}', '${escapeJs(s.phone || '')}')">
                 📍 Map
               </button>
@@ -1209,6 +1215,13 @@
       scrollToBottom();
     }
 
+    function showStreamingError(message) {
+      const prose = document.getElementById("current-prose-content");
+      if (prose) prose.textContent = message;
+      document.getElementById("current-sources-container")?.remove();
+      finishStreaming();
+    }
+
     function finishStreaming(doneEvent) {
       isGenerating = false;
       toggleSendButtonState();
@@ -1220,33 +1233,42 @@
       const cursor = document.getElementById("current-cursor");
       if (cursor) cursor.remove();
 
-      // Show metadata footer
       const meta = document.getElementById("current-meta");
-      if (meta) {
+      if (meta && doneEvent) {
         meta.style.display = "flex";
         meta.innerHTML = `
           <span>⚡ ${doneEvent.latency_ms || 0}ms</span>
           <span>·</span>
-          <span>${doneEvent.retrieval_method || 'Hybrid RRF'}</span>
-          <span>·</span>
+          ${retrievalLabel(doneEvent.retrieval_method)}
           <button class="copy-btn" onclick="copyToClipboard(this)">📋 Copy</button>
         `;
       }
 
-      // Save to session
-      const sess = getCurrentSession();
-      sess.messages.push({
-        role: "assistant",
-        content: currentStreamingText,
-        latency_ms: doneEvent.latency_ms
-      });
-      saveSessions();
+      if (doneEvent) {
+        getCurrentSession().messages.push({
+          role: "assistant",
+          content: currentStreamingText,
+          sources: currentStreamingSources,
+          latency_ms: doneEvent.latency_ms,
+          retrieval_method: doneEvent.retrieval_method
+        });
+        saveSessions();
+      }
 
-      currentStreamingBubble = null;
+      // Retire the streaming IDs so the next reply updates its own bubble.
+      for (const element of [meta, document.getElementById("current-prose-content"),
+        document.getElementById("current-sources-container")]) {
+        if (element) element.removeAttribute("id");
+      }
       currentStreamingText = "";
+      currentStreamingSources = [];
     }
 
-    function appendAssistantBubble(text, sources, latency_ms, save = true) {
+    function retrievalLabel(method) {
+      return method && method !== "None" ? `<span>${escapeHtml(method)}</span><span>·</span>` : "";
+    }
+
+    function appendAssistantBubble(text, sources, latency_ms, retrievalMethod) {
       const container = document.getElementById("messages-inner");
       const row = document.createElement("div");
       row.className = "message-row assistant";
@@ -1281,8 +1303,7 @@
           <div class="prose">${parsedHtml}</div>
           <div class="message-meta">
             ${latency_ms ? `<span>⚡ ${latency_ms}ms</span><span>·</span>` : ''}
-            <span>Hybrid RRF · DeepSeek</span>
-            <span>·</span>
+            ${retrievalLabel(retrievalMethod)}
             <button class="copy-btn" onclick="copyToClipboard(this)">📋 Copy</button>
           </div>
         </div>
@@ -1304,6 +1325,11 @@
         return;
       }
 
+      const history = getCurrentSession().messages.slice(-HISTORY_LIMIT).map(msg => ({
+        role: msg.role,
+        content: msg.content.slice(0, HISTORY_CONTENT_LIMIT),
+        source_ids: (msg.sources || []).map(source => source.id).filter(Number.isInteger).slice(0, 10)
+      }));
       appendUserBubble(query, true);
 
       input.value = "";
@@ -1316,6 +1342,7 @@
       // Send payload over WebSocket
       ws.send(JSON.stringify({
         query: query,
+        history: history,
         top_k: 3,
         temperature: 0.3
       }));

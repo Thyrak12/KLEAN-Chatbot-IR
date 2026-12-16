@@ -66,6 +66,9 @@ class ContextBuilder:
             address = record.get("address")
             if address:
                 lines.append(f"    Address: {address}")
+            latitude, longitude = record.get("latitude"), record.get("longitude")
+            if latitude is not None and longitude is not None:
+                lines.append(f"    Coordinates: {latitude}, {longitude}")
 
             # Contact Information
             phone = record.get("phone")

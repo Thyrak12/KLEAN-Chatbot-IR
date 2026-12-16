@@ -117,9 +117,30 @@ class TestPhase8FastAPIBackend(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["query"], payload["message"])
+        self.assertEqual(data["intent"], "restaurant_request")
         self.assertTrue(len(data["answer"]) > 0)
         self.assertTrue(len(data["sources"]) > 0)
         self.assertIn("llm_provider", data)
+
+    def test_chat_endpoint_follow_up_with_supplied_history(self):
+        previous = self.client.post("/api/v1/chat", json={
+            "message": "Find noodle soup in Daun Penh",
+            "top_k": 2,
+        }).json()
+        previous_ids = [source["id"] for source in previous["sources"]]
+        self.assertEqual(len(previous_ids), 2)
+        response = self.client.post("/api/v1/chat", json={
+            "message": "Which one is closer?",
+            "history": [
+                {"role": "user", "content": previous["query"]},
+                {"role": "assistant", "content": previous["answer"], "source_ids": previous_ids},
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["intent"], "follow_up")
+        self.assertEqual(data["retrieval_method"], "Previous sources")
+        self.assertEqual([source["id"] for source in data["sources"]], previous_ids)
 
 
 if __name__ == "__main__":

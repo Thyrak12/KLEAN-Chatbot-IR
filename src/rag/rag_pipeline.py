@@ -1,20 +1,13 @@
-"""End-to-end Retrieval-Augmented Generation (RAG) Pipeline for KLEAN Chatbot.
+"""Route dining chats and generate answers grounded in restaurant records."""
 
-Orchestrates:
-  1. Retrieve: Fetches top restaurant candidates via Hybrid / BM25 / Vector search.
-  2. Augment: Constructs structured context with strict citation requirements.
-  3. Generate: Calls LLM to produce grounded, conversational recommendations.
-"""
-
-import logging
 import time
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.rag.context_builder import ContextBuilder
-from src.rag.llm_client import BaseLLMClient, MockLLMClient, get_llm_client
+from src.rag.conversation import ChatMessage, recent_history
+from src.rag.intent_router import IntentRouter, SOURCE_REFERENCE
+from src.rag.llm_client import BaseLLMClient, get_llm_client
 from src.rag.prompt_templates import PromptManager
-
-logger = logging.getLogger(__name__)
 
 
 class RAGPipeline:
@@ -29,22 +22,101 @@ class RAGPipeline:
         default_top_k: int = 3,
         retrieval_name: str = "Hybrid RRF",
     ):
-        """Initialize RAG Pipeline.
-
-        Args:
-            retriever: Search retriever instance (HybridRetriever, BM25, etc.).
-            context_builder: ContextBuilder instance.
-            llm_client: BaseLLMClient instance. Defaults to get_llm_client().
-            prompt_manager: PromptManager instance.
-            default_top_k: Default number of top restaurant candidates to pass to LLM.
-            retrieval_name: Identifier for the retrieval algorithm.
-        """
         self.retriever = retriever
         self.context_builder = context_builder or ContextBuilder()
         self.llm_client = llm_client or get_llm_client()
         self.prompt_manager = prompt_manager or PromptManager()
         self.default_top_k = default_top_k
         self.retrieval_name = retrieval_name
+        self.intent_router = IntentRouter(
+            self.llm_client,
+            [record.get("name", "") for record in self.context_builder.records_by_id.values()],
+        )
+
+    def _prepare(
+        self,
+        query: str,
+        top_k: Optional[int],
+        history: Sequence[ChatMessage],
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Optional[str]]:
+        clean_query = query.strip()
+        meta = {
+            "query": clean_query if clean_query else query,
+            "intent": None,
+            "retrieval_method": "None",
+            "llm_provider": "None",
+            "retrieval_latency_ms": 0.0,
+            "context": "",
+            "prompt": "",
+        }
+        if not clean_query:
+            return [], meta, "Please specify a restaurant, cuisine, or neighborhood to get started."
+
+        history = recent_history(history)
+        intent = self.intent_router.classify(clean_query, history)
+        meta["intent"] = intent
+        direct_reply = self.intent_router.direct_reply(intent, clean_query)
+        if direct_reply is not None:
+            return [], meta, direct_reply
+
+        k = top_k or self.default_top_k
+        records = self.context_builder.records_by_id
+        raw_candidates = []
+        search_query = clean_query
+        if intent == "follow_up":
+            previous_source_ids = next(
+                (
+                    ids
+                    for turn in reversed(history)
+                    if (ids := [source_id for source_id in turn.source_ids if source_id in records])
+                ),
+                [],
+            )
+            previous_request = next(
+                (
+                    turn.content for turn in reversed(history)
+                    if turn.role == "user" and self.intent_router.is_dining_request(turn.content)
+                ),
+                "",
+            )
+            if previous_source_ids and not self.intent_router.is_refinement(clean_query):
+                raw_candidates = [
+                    {"doc_id": source_id} for source_id in dict.fromkeys(previous_source_ids)
+                ][:k]
+                meta["retrieval_method"] = "Previous sources"
+            elif previous_request:
+                search_query = previous_request
+                if not SOURCE_REFERENCE.search(clean_query.casefold()):
+                    search_query = f"{clean_query} {previous_request}"
+            else:
+                return [], meta, "Which restaurants or neighborhood would you like me to look at?"
+
+        if not raw_candidates:
+            start = time.perf_counter()
+            raw_candidates = self.retriever.search(search_query, top_k=k)
+            meta["retrieval_latency_ms"] = (time.perf_counter() - start) * 1000.0
+            meta["retrieval_method"] = self.retrieval_name
+
+        sources = []
+        for item in raw_candidates:
+            record = records.get(item["doc_id"], {})
+            sources.append({
+                **item,
+                "name": record.get("name", "Unknown"),
+                "category": record.get("category", ""),
+                "sub_category": record.get("sub_category", []),
+                "address": record.get("address", ""),
+                "phone": record.get("phone", ""),
+                "website": record.get("website", ""),
+                "latitude": record.get("latitude"),
+                "longitude": record.get("longitude"),
+            })
+
+        context = self.context_builder.build_context(raw_candidates, max_restaurants=k)
+        meta["context"] = context
+        meta["prompt"] = self.prompt_manager.build_prompt(clean_query, context, history=history)
+        meta["llm_provider"] = self.llm_client.__class__.__name__
+        return sources, meta, None
 
     def ask(
         self,
@@ -52,90 +124,29 @@ class RAGPipeline:
         top_k: Optional[int] = None,
         temperature: float = 0.3,
         max_tokens: int = 1000,
+        history: Sequence[ChatMessage] = (),
     ) -> Dict[str, Any]:
-        """Process a user question end-to-end and generate a grounded answer.
-
-        Args:
-            query: Natural language user query.
-            top_k: Number of candidate restaurants to retrieve and inject.
-            temperature: LLM sampling temperature.
-            max_tokens: Maximum response tokens.
-
-        Returns:
-            Dict containing:
-              - 'query': Original user query
-              - 'answer': Generated response text
-              - 'context': The context block passed to the LLM
-              - 'retrieved_restaurants': List of retrieved candidates with metadata
-              - 'num_retrieved': Count of retrieved restaurants
-              - 'latency_ms': Total end-to-end execution time in milliseconds
-              - 'retrieval_method': Name of retrieval engine
-              - 'llm_provider': Class name of active LLM client
-        """
-        clean_query = query.strip()
-        t0 = time.perf_counter()
-
-        if not clean_query:
-            return {
-                "query": query,
-                "answer": "Please ask a question or specify the type of restaurant, cuisine, or neighborhood you are looking for!",
-                "context": "",
-                "retrieved_restaurants": [],
-                "num_retrieved": 0,
-                "latency_ms": 0.0,
-                "retrieval_method": self.retrieval_name,
-                "llm_provider": self.llm_client.__class__.__name__,
-            }
-
-        k = top_k or self.default_top_k
-
-        # 1. RETRIEVE: Fetch ranked candidates
-        t_ret_start = time.perf_counter()
-        raw_candidates = self.retriever.search(clean_query, top_k=k)
-        retrieval_time_ms = (time.perf_counter() - t_ret_start) * 1000.0
-
-        # Attach full records to candidates
-        enriched_candidates = []
-        for item in raw_candidates:
-            doc_id = item["doc_id"]
-            rec = self.context_builder.records_by_id.get(doc_id, {})
-            enriched_item = dict(item)
-            enriched_item["name"] = rec.get("name", "Unknown")
-            enriched_item["category"] = rec.get("category", "")
-            enriched_item["sub_category"] = rec.get("sub_category", [])
-            enriched_item["address"] = rec.get("address", "")
-            enriched_item["phone"] = rec.get("phone", "")
-            enriched_item["website"] = rec.get("website", "")
-            enriched_candidates.append(enriched_item)
-
-        # 2. AUGMENT: Construct context block and grounded prompt
-        context_str = self.context_builder.build_context(raw_candidates, max_restaurants=k)
-        prompt = self.prompt_manager.build_prompt(query=clean_query, context=context_str)
-
-        # 3. GENERATE: Query LLM
-        t_llm_start = time.perf_counter()
-        answer = self.llm_client.generate(
-            prompt=prompt,
-            system_prompt=self.prompt_manager.system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-        llm_time_ms = (time.perf_counter() - t_llm_start) * 1000.0
-
-        total_latency_ms = (time.perf_counter() - t0) * 1000.0
+        """Answer a user message with optional prior turns from the same conversation."""
+        start = time.perf_counter()
+        sources, meta, answer = self._prepare(query, top_k, history)
+        llm_latency_ms = 0.0
+        if answer is None:
+            llm_start = time.perf_counter()
+            answer = self.llm_client.generate(
+                prompt=meta["prompt"],
+                system_prompt=self.prompt_manager.system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
         return {
-            "query": clean_query,
+            **meta,
             "answer": answer,
-            "context": context_str,
-            "prompt": prompt,
-            "retrieved_restaurants": enriched_candidates,
-            "num_retrieved": len(enriched_candidates),
-            "retrieval_latency_ms": retrieval_time_ms,
-            "llm_latency_ms": llm_time_ms,
-            "latency_ms": total_latency_ms,
-            "retrieval_method": self.retrieval_name,
-            "llm_provider": self.llm_client.__class__.__name__,
+            "retrieved_restaurants": sources,
+            "num_retrieved": len(sources),
+            "llm_latency_ms": llm_latency_ms,
+            "latency_ms": (time.perf_counter() - start) * 1000.0,
         }
 
     def stream_ask(
@@ -144,57 +155,17 @@ class RAGPipeline:
         top_k: Optional[int] = None,
         temperature: float = 0.3,
         max_tokens: int = 1000,
+        history: Sequence[ChatMessage] = (),
     ) -> Tuple[List[Dict[str, Any]], Iterator[str], Dict[str, Any]]:
-        """Stream a grounded RAG response token by token.
+        """Return source cards, response chunks, and metadata for a chat turn."""
+        sources, meta, answer = self._prepare(query, top_k, history)
+        if answer is not None:
+            return sources, iter((answer,)), meta
 
-        Returns:
-            Tuple of:
-              - List of enriched candidate restaurant dicts (with lat/lon, address, phone)
-              - Token generator yielding string chunks
-              - Metadata dict (query, retrieval_method, retrieval_latency_ms, etc.)
-        """
-        clean_query = query.strip()
-        t0 = time.perf_counter()
-        k = top_k or self.default_top_k
-
-        # 1. RETRIEVE: Fetch ranked candidates using configured retriever (Hybrid RRF by default)
-        raw_candidates = self.retriever.search(clean_query, top_k=k)
-        retrieval_time_ms = (time.perf_counter() - t0) * 1000.0
-
-        enriched_candidates = []
-        for item in raw_candidates:
-            doc_id = item["doc_id"]
-            rec = self.context_builder.records_by_id.get(doc_id, {})
-            enriched_item = dict(item)
-            enriched_item["name"] = rec.get("name", "Unknown")
-            enriched_item["category"] = rec.get("category", "")
-            enriched_item["sub_category"] = rec.get("sub_category", [])
-            enriched_item["address"] = rec.get("address", "")
-            enriched_item["phone"] = rec.get("phone", "")
-            enriched_item["website"] = rec.get("website", "")
-            enriched_item["latitude"] = rec.get("latitude")
-            enriched_item["longitude"] = rec.get("longitude")
-            enriched_candidates.append(enriched_item)
-
-        # 2. AUGMENT: Construct context block and grounded prompt
-        context_str = self.context_builder.build_context(raw_candidates, max_restaurants=k)
-        prompt = self.prompt_manager.build_prompt(query=clean_query, context=context_str)
-
-        # 3. GENERATE STREAM: Token generator
-        stream_gen = self.llm_client.stream_generate(
-            prompt=prompt,
+        stream = self.llm_client.stream_generate(
+            prompt=meta["prompt"],
             system_prompt=self.prompt_manager.system_prompt,
             temperature=temperature,
             max_tokens=max_tokens,
         )
-
-        meta = {
-            "query": clean_query,
-            "retrieval_method": self.retrieval_name,
-            "llm_provider": self.llm_client.__class__.__name__,
-            "retrieval_latency_ms": retrieval_time_ms,
-            "context": context_str,
-            "prompt": prompt,
-        }
-
-        return enriched_candidates, stream_gen, meta
+        return sources, stream, meta

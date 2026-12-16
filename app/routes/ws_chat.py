@@ -1,44 +1,32 @@
-"""WebSocket streaming chat route for KLEAN Chatbot.
-
-Provides real-time token streaming and intermediate status updates over WebSockets,
-grounded on our final Hybrid Retrieval (BM25 + FAISS Vector Search via RRF) and LLM.
-"""
+"""WebSocket streaming chat route for KLEAN Chatbot."""
 
 import asyncio
 import json
 import logging
 import time
-from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
 
+from app.routes.chat import ChatRequest
 from app.services.search_service import get_search_engine
+from src.rag.conversation import ChatMessage, recent_history
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter(tags=["WebSocket Chat"])
 
 
 @router.websocket("/ws/chat")
 async def websocket_chat_endpoint(websocket: WebSocket):
-    """Real-time ChatGPT-style conversational dining recommendation over WebSocket.
+    """Stream status, sources, chunks, and a done event for each message.
 
-    Protocol:
-      Client sends JSON:
-        {"query": "best noodle soup in BKK1", "top_k": 3, "temperature": 0.3}
-      Server streams JSON events:
-        - {"type": "connected", "message": "..."}
-        - {"type": "status", "stage": "searching", "message": "..."}
-        - {"type": "sources", "data": [...], "retrieval_method": "Hybrid RRF"}
-        - {"type": "status", "stage": "generating", "message": "..."}
-        - {"type": "chunk", "content": "..."}
-        - {"type": "done", "latency_ms": 782.4, ...}
-        - {"type": "error", "message": "..."}
+    Clients can send query, top_k, temperature, and history in a JSON object.
+    Including history replaces connection history, even when the list is empty.
     """
     await websocket.accept()
     engine = get_search_engine()
+    connection_history: list[ChatMessage] = []
 
-    # Send initial handshake message
     await websocket.send_json({
         "type": "connected",
         "message": "Connected to KLEAN Chatbot (Hybrid IR + DeepSeek)",
@@ -54,108 +42,103 @@ async def websocket_chat_endpoint(websocket: WebSocket):
 
             try:
                 payload = json.loads(raw_data)
-            except Exception:
-                # Fallback if raw text was sent
-                payload = {"query": raw_data.strip()}
+            except json.JSONDecodeError:
+                payload = {"query": raw_data}
+            if isinstance(payload, str):
+                payload = {"query": payload}
+            if not isinstance(payload, dict):
+                await websocket.send_json({"type": "error", "message": "Expected a chat message."})
+                continue
 
-            query = (payload.get("query") or payload.get("message") or "").strip()
-            top_k = int(payload.get("top_k", 3))
-            temperature = float(payload.get("temperature", 0.3))
-
-            if not query:
+            query = payload.get("query") or payload.get("message") or ""
+            if isinstance(query, str) and not query.strip():
                 await websocket.send_json({
                     "type": "error",
                     "message": "Query cannot be empty. Please specify a cuisine, dish, or neighborhood.",
                 })
                 continue
 
-            t_start = time.perf_counter()
+            try:
+                request = ChatRequest.model_validate({**payload, "message": query})
+            except ValidationError:
+                await websocket.send_json({"type": "error", "message": "Invalid chat request."})
+                continue
 
-            # 1. Status: Searching
+            query = request.message.strip()
+            history = request.history if "history" in payload else connection_history
+            start = time.perf_counter()
             await websocket.send_json({
                 "type": "status",
-                "stage": "searching",
-                "message": "Retrieving candidate restaurants with Hybrid IR (BM25 + FAISS RRF)...",
+                "stage": "routing",
+                "message": "Preparing your reply…",
             })
 
             try:
-                # 2. Run Hybrid Retrieval & Initialize Stream (in thread pool to avoid blocking async loop)
-                sources, stream_gen, meta = await asyncio.to_thread(
+                sources, stream, meta = await asyncio.to_thread(
                     engine.stream_chat,
                     query=query,
-                    top_k=top_k,
-                    temperature=temperature,
+                    top_k=request.top_k,
+                    temperature=request.temperature,
+                    history=history,
                 )
 
-                # Format clean source cards
-                source_cards: List[Dict[str, Any]] = []
-                for s in sources:
-                    source_cards.append({
-                        "id": s["doc_id"],
-                        "name": s.get("name", "Unknown"),
-                        "category": s.get("category", ""),
-                        "sub_category": s.get("sub_category", []),
-                        "address": s.get("address", ""),
-                        "phone": s.get("phone"),
-                        "website": s.get("website"),
-                        "latitude": s.get("latitude"),
-                        "longitude": s.get("longitude"),
-                        "score": round(float(s.get("score", 0.0)), 4),
-                    })
+                source_cards = []
+                for source in sources:
+                    card = {
+                        "id": source["doc_id"],
+                        "name": source.get("name", "Unknown"),
+                        "category": source.get("category", ""),
+                        "sub_category": source.get("sub_category", []),
+                        "address": source.get("address", ""),
+                        "phone": source.get("phone", ""),
+                        "website": source.get("website", ""),
+                        "latitude": source.get("latitude"),
+                        "longitude": source.get("longitude"),
+                    }
+                    if "score" in source:
+                        card["score"] = round(float(source["score"]), 4)
+                    source_cards.append(card)
 
-                # 3. Emit Source Cards
                 await websocket.send_json({
                     "type": "sources",
                     "data": source_cards,
                     "num_sources": len(source_cards),
-                    "retrieval_method": meta.get("retrieval_method", "Hybrid RRF"),
-                    "retrieval_latency_ms": round(float(meta.get("retrieval_latency_ms", 0.0)), 2),
+                    "retrieval_method": meta["retrieval_method"],
+                    "retrieval_latency_ms": round(meta["retrieval_latency_ms"], 2),
                 })
-
-                # 4. Status: Generating
-                await websocket.send_json({
-                    "type": "status",
-                    "stage": "generating",
-                    "message": "Generating recommendation with LLM...",
-                })
-
-                # Helper to advance generator safely in thread
-                def _get_next():
-                    try:
-                        return next(stream_gen)
-                    except StopIteration:
-                        return None
-
-                # 5. Stream Tokens
-                while True:
-                    chunk = await asyncio.to_thread(_get_next)
-                    if chunk is None:
-                        break
+                if meta["llm_provider"] != "None":
                     await websocket.send_json({
-                        "type": "chunk",
-                        "content": chunk,
+                        "type": "status",
+                        "stage": "generating",
+                        "message": "Writing your reply…",
                     })
-                    # Brief yield for event loop socket buffer flushing
-                    await asyncio.sleep(0.005)
 
-                # 6. Complete
-                total_latency_ms = (time.perf_counter() - t_start) * 1000.0
+                chunks = []
+                while (chunk := await asyncio.to_thread(next, stream, None)) is not None:
+                    await websocket.send_json({"type": "chunk", "content": chunk})
+                    chunks.append(chunk)
+
+                connection_history = recent_history([
+                    *history,
+                    ChatMessage(role="user", content=query),
+                    ChatMessage(
+                        role="assistant",
+                        content="".join(chunks),
+                        source_ids=[card["id"] for card in source_cards],
+                    ),
+                ])
                 await websocket.send_json({
                     "type": "done",
                     "query": query,
-                    "latency_ms": round(total_latency_ms, 2),
-                    "retrieval_method": meta.get("retrieval_method", "Hybrid RRF"),
-                    "llm_provider": meta.get("llm_provider", "Unknown"),
+                    "intent": meta["intent"],
+                    "latency_ms": round((time.perf_counter() - start) * 1000.0, 2),
+                    "retrieval_method": meta["retrieval_method"],
+                    "llm_provider": meta["llm_provider"],
                 })
-
-            except Exception as e:
-                logger.error("Error during WebSocket streaming chat: %s", e, exc_info=True)
-                await websocket.send_json({
-                    "type": "error",
-                    "message": f"Generation error: {str(e)}",
-                })
-
+            except WebSocketDisconnect:
+                raise
+            except Exception:
+                logger.exception("Error during WebSocket streaming chat")
+                await websocket.send_json({"type": "error", "message": "Unable to finish the reply. Please try again."})
     except WebSocketDisconnect:
         logger.info("WebSocket chat client disconnected.")
-    except Exception as e:
-        logger.error("WebSocket unexpected connection error: %s", e)

@@ -1,6 +1,5 @@
 """Unit tests for WebSocket streaming chat endpoint."""
 
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -56,10 +55,10 @@ class TestWebSocketChat(unittest.TestCase):
                 "temperature": 0.3
             })
 
-            # 3. Expect status: searching
+            # 3. Expect status during routing
             status_1 = websocket.receive_json()
             self.assertEqual(status_1["type"], "status")
-            self.assertEqual(status_1["stage"], "searching")
+            self.assertEqual(status_1["stage"], "routing")
 
             # 4. Expect sources event with matching restaurant cards
             sources_event = websocket.receive_json()
@@ -93,8 +92,56 @@ class TestWebSocketChat(unittest.TestCase):
             self.assertGreater(len(chunks), 0)
             self.assertTrue(len(full_text) > 10)
             self.assertIn("recommendations", full_text.lower())
-            self.assertEqual(done_event["retrieval_method"], "Hybrid RRF")
+            self.assertEqual(done_event["intent"], "restaurant_request")
+            self.assertEqual(done_event["retrieval_method"], self.engine.rag_pipeline.retrieval_name)
             self.assertGreater(done_event["latency_ms"], 0.0)
+
+    def test_websocket_restores_saved_sources_and_resets_for_new_chat(self):
+        def receive_turn(websocket):
+            sources = []
+            chunks = []
+            while True:
+                event = websocket.receive_json()
+                self.assertNotEqual(event["type"], "error", event)
+                if event["type"] == "sources":
+                    sources = event["data"]
+                elif event["type"] == "chunk":
+                    chunks.append(event["content"])
+                elif event["type"] == "done":
+                    return sources, "".join(chunks), event
+
+        request = "Find noodle soup in Daun Penh"
+        follow_up = "Which one is closer?"
+        with self.client.websocket_connect("/ws/chat") as websocket:
+            websocket.receive_json()
+            websocket.send_json({"query": request})
+            sources, answer, _ = receive_turn(websocket)
+            source_ids = [source["id"] for source in sources]
+            self.assertTrue(source_ids)
+
+            websocket.send_json({"query": follow_up})
+            _, _, done = receive_turn(websocket)
+            self.assertEqual(done["retrieval_method"], "Previous sources")
+
+        with self.client.websocket_connect("/ws/chat") as websocket:
+            websocket.receive_json()
+            websocket.send_json({
+                "query": follow_up,
+                "history": [
+                    {"role": "user", "content": request},
+                    {"role": "assistant", "content": answer, "source_ids": source_ids},
+                ],
+            })
+            sources, answer, done = receive_turn(websocket)
+            self.assertEqual(done["intent"], "follow_up")
+            self.assertEqual([source["id"] for source in sources], source_ids)
+            self.assertIn("starting point", answer)
+
+            websocket.send_json({"query": follow_up, "history": []})
+            sources, answer, done = receive_turn(websocket)
+            self.assertEqual(sources, [])
+            self.assertEqual(done["retrieval_method"], "None")
+            self.assertIn("Which restaurants", answer)
 
     def test_websocket_empty_query_error(self):
         """Test sending an empty query returns an error message."""

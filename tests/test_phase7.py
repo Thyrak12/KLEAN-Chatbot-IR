@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from src.rag.context_builder import ContextBuilder
+from src.rag.conversation import ChatMessage
 from src.rag.llm_client import MockLLMClient, get_llm_client
 from src.rag.prompt_templates import PromptManager
 from src.rag.rag_pipeline import RAGPipeline
@@ -120,6 +121,61 @@ class TestPhase7RAGPipeline(unittest.TestCase):
         res = pipeline.ask("   ")
         self.assertEqual(res["num_retrieved"], 0)
         mock_retriever.search.assert_not_called()
+
+    def test_direct_replies_bypass_retrieval_and_generation(self):
+        retriever = MagicMock()
+        llm = MagicMock(spec=MockLLMClient)
+        pipeline = RAGPipeline(retriever=retriever, llm_client=llm)
+
+        greeting = pipeline.ask("Hi bro")
+        self.assertEqual(greeting["intent"], "greeting")
+        self.assertEqual(greeting["answer"], "Hey bro! What would you like to eat today?")
+
+        sources, chunks, meta = pipeline.stream_ask("Explain quantum physics")
+        self.assertEqual(meta["intent"], "unrelated")
+        self.assertIn("Phnom Penh", "".join(chunks))
+        self.assertEqual(sources, [])
+        retriever.search.assert_not_called()
+        llm.generate.assert_not_called()
+        llm.stream_generate.assert_not_called()
+
+    def test_follow_up_grounds_prompt_in_prior_sources(self):
+        retriever = MagicMock()
+        llm = MagicMock(spec=MockLLMClient)
+        llm.generate.return_value = "Where are you starting from?"
+        pipeline = RAGPipeline(retriever, ContextBuilder(self.sample_records), llm)
+        history = [
+            ChatMessage(role="user", content="Find noodle soup in Daun Penh"),
+            ChatMessage(role="assistant", content="Try Khmer Traditional Soup.", source_ids=[102, 999]),
+        ]
+
+        result = pipeline.ask("Which one is closer?", history=history)
+
+        self.assertEqual(result["intent"], "follow_up")
+        self.assertEqual(result["answer"], "Where are you starting from?")
+        self.assertEqual([source["doc_id"] for source in result["retrieved_restaurants"]], [102])
+        prompt = llm.generate.call_args.kwargs["prompt"]
+        self.assertIn(history[0].content, prompt)
+        self.assertIn(history[1].content, prompt)
+        self.assertIn("Street 125, Daun Penh", result["context"])
+        self.assertIn("Which one is closer?", prompt)
+        retriever.search.assert_not_called()
+
+    def test_follow_up_from_saved_history_without_source_ids(self):
+        retriever = MagicMock()
+        retriever.search.return_value = [{"doc_id": 102}]
+        pipeline = RAGPipeline(retriever, ContextBuilder(self.sample_records), MockLLMClient())
+        request = "Find noodle soup in Daun Penh"
+        history = [
+            ChatMessage(role="user", content=request),
+            ChatMessage(role="assistant", content="Try Khmer Traditional Soup."),
+        ]
+
+        result = pipeline.ask("Which one is closer?", history=history)
+
+        self.assertEqual(result["intent"], "follow_up")
+        retriever.search.assert_called_once_with(request, top_k=3)
+        self.assertIn(request, result["prompt"])
 
 
 if __name__ == "__main__":

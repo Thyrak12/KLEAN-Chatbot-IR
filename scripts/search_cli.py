@@ -22,6 +22,7 @@ from src.retrieval.vector_search import VectorSearcher
 from src.retrieval.hybrid import HybridRetriever
 from dotenv import load_dotenv
 from src.rag.context_builder import ContextBuilder
+from src.rag.conversation import ChatMessage, recent_history
 from src.rag.prompt_templates import PromptManager
 from src.rag.llm_client import get_llm_client
 from src.rag.rag_pipeline import RAGPipeline
@@ -89,6 +90,7 @@ def main():
     print("=" * 70)
 
     mode = "rag" if rag_pipeline is not None else ("hybrid" if hybrid_retriever is not None else "bm25")
+    chat_history: list[ChatMessage] = []
     print(f"Active mode: {mode.upper()}")
 
     while True:
@@ -142,7 +144,16 @@ def main():
         # Execute Search / RAG
         if mode == "rag":
             print(f"Consulting KLEAN Chatbot for '{user_input}'...")
-            rag_res = rag_pipeline.ask(user_input, top_k=3)
+            rag_res = rag_pipeline.ask(user_input, top_k=3, history=chat_history)
+            chat_history = recent_history([
+                *chat_history,
+                ChatMessage(role="user", content=user_input),
+                ChatMessage(
+                    role="assistant",
+                    content=rag_res["answer"],
+                    source_ids=[source["doc_id"] for source in rag_res["retrieved_restaurants"]],
+                ),
+            ])
             print("\n" + "=" * 70)
             print(f"KLEAN RECOMMENDATION (Provider: {rag_res['llm_provider']}, Time: {rag_res['latency_ms']:.1f}ms):")
             print("=" * 70)

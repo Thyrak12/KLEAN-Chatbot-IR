@@ -1,10 +1,12 @@
 """Chat and RAG recommendation API routes."""
 
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from typing import List, Optional
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app.services.search_service import get_search_engine
+from src.rag.conversation import ChatMessage
+from src.rag.intent_router import Intent
 from src.search_engine import SearchEngine
 
 router = APIRouter(prefix="/api/v1", tags=["Conversational Chatbot (RAG)"])
@@ -14,6 +16,7 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="User question or dining request")
     top_k: int = Field(default=3, ge=1, le=10, description="Number of source restaurants to ground the recommendation")
     temperature: float = Field(default=0.3, ge=0.0, le=1.0, description="Sampling temperature for LLM")
+    history: List[ChatMessage] = Field(default_factory=list, description="Previous messages from this chat, oldest first")
 
 
 class SourceRestaurant(BaseModel):
@@ -29,6 +32,7 @@ class SourceRestaurant(BaseModel):
 class ChatResponse(BaseModel):
     query: str
     answer: str
+    intent: Optional[Intent] = None
     sources: List[SourceRestaurant]
     num_sources: int
     latency_ms: float
@@ -46,6 +50,7 @@ def chat_endpoint(
         query=req.message,
         top_k=req.top_k,
         temperature=req.temperature,
+        history=req.history,
     )
 
     sources = []
@@ -65,6 +70,7 @@ def chat_endpoint(
     return ChatResponse(
         query=res["query"],
         answer=res["answer"],
+        intent=res.get("intent"),
         sources=sources,
         num_sources=len(sources),
         latency_ms=round(res["latency_ms"], 2),
