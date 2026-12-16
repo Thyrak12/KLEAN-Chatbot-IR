@@ -362,6 +362,12 @@ Then visit:
 - **Web UI & Map**: `http://localhost:8000/` or `http://localhost:8000/ui`
 - **Interactive Swagger API Docs**: `http://localhost:8000/docs`
 
+### Deploy to Render
+
+Connect the chatbot repository in Render and create a Blueprint from the branch containing `render.yaml`. The Blueprint defines one Python web service in Singapore on the Free plan. The build installs the keyword-search dependencies and downloads NLTK stopwords. The service uses Render's `$PORT` and checks `/health`.
+
+The demo uses BM25 to retrieve restaurants for chat and generates deterministic answers by default. The search API also offers TF-IDF and Boolean search. After deployment, open `/ui` for the chatbot or try `/api/v1/search?q=noodle&algorithm=bm25` for ranked keyword results. The Blueprint sets `LOAD_VECTOR_DB=false`. Local installs using `requirements.txt` still support semantic search once you run `python scripts/build_vector_db.py`.
+
 ### 4. Interactive Terminal CLI
 
 Search or chat directly from your terminal:

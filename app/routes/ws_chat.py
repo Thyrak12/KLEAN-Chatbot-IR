@@ -27,10 +27,11 @@ async def websocket_chat_endpoint(websocket: WebSocket):
     engine = get_search_engine()
     connection_history: list[ChatMessage] = []
 
+    retrieval_system = "Hybrid RRF (BM25 + FAISS)" if engine.hybrid_retriever else "BM25"
     await websocket.send_json({
         "type": "connected",
-        "message": "Connected to KLEAN Chatbot (Hybrid IR + DeepSeek)",
-        "retrieval_system": "Hybrid RRF (BM25 + FAISS)",
+        "message": f"Connected to KLEAN Chatbot ({retrieval_system})",
+        "retrieval_system": retrieval_system,
         "active_llm": engine.llm_client.__class__.__name__,
     })
 

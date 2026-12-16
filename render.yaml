@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: klean-chatbot
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: bash scripts/build_render.sh
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.10"
+      - key: LOAD_VECTOR_DB
+        value: "false"
+      - key: LLM_PROVIDER
+        value: mock
+      - key: NLTK_DATA
+        value: .render-cache/nltk
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"

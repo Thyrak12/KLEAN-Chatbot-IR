@@ -718,13 +718,6 @@
       cursor: pointer;
     }
 
-    .input-disclaimer {
-      text-align: center;
-      font-size: 0.72rem;
-      color: var(--text-dim);
-      margin-top: 8px;
-    }
-
     /* ================= MAP DRAWER / MODAL ================= */
     #map-modal {
       position: fixed;
@@ -846,7 +839,7 @@
       </button>
       <div class="status-badge">
         <div class="status-dot" id="ws-status-dot"></div>
-        <span id="ws-status-text">Connected to Hybrid RRF</span>
+        <span id="ws-status-text">Connecting…</span>
       </div>
     </div>
   </aside>
@@ -859,7 +852,7 @@
         <button class="icon-btn" id="toggle-sidebar-btn" title="Toggle sidebar">☰</button>
         <div class="model-selector">
           <span>KLEAN Chatbot</span>
-          <span class="model-tag">Hybrid RRF · DeepSeek</span>
+          <span class="model-tag" id="retrieval-tag" hidden></span>
         </div>
       </div>
       <div class="header-right">
@@ -875,7 +868,7 @@
           <div class="welcome-avatar">🍜</div>
           <h1 class="welcome-title">What are you craving in Phnom Penh?</h1>
           <p class="welcome-subtitle">
-            Powered by our final <strong>Hybrid Information Retrieval</strong> (BM25 + FAISS Vector Search via RRF) and grounded by DeepSeek LLM.
+            Find restaurants by cuisine, dish, or neighborhood.
           </p>
           <div class="suggestions-grid">
             <div class="suggestion-card" onclick="sendQuickPrompt('Best authentic Khmer breakfast with Bai Sach Chrouk in Phnom Penh')">
@@ -905,9 +898,6 @@
       <div class="input-box-wrapper">
         <textarea id="user-prompt" rows="1" placeholder="Ask about restaurants, cuisines, vibes, or neighborhoods in Phnom Penh..."></textarea>
         <button class="send-btn" id="send-btn" title="Send message">↑</button>
-      </div>
-      <div class="input-disclaimer">
-        KLEAN uses Hybrid IR (BM25 + FAISS) grounded strictly on verified Phnom Penh restaurant records.
       </div>
     </div>
   </main>
@@ -953,7 +943,7 @@
 
       ws.onopen = () => {
         dot.classList.remove("disconnected");
-        text.innerText = "Connected to Hybrid RRF";
+        text.innerText = "Connected";
       };
 
       ws.onclose = () => {
@@ -980,7 +970,11 @@
     // ================= WEBSOCKET MESSAGE HANDLER =================
     function handleWebSocketMessage(msg) {
       if (msg.type === "connected") {
-        console.log("WS Handshake:", msg);
+        const tag = document.getElementById("retrieval-tag");
+        tag.textContent = msg.active_llm === "MockLLMClient"
+          ? `${msg.retrieval_system} · Demo answers`
+          : msg.retrieval_system;
+        tag.hidden = false;
       } else if (msg.type === "status") {
         updateStreamingStatus(msg.message);
       } else if (msg.type === "sources") {
@@ -1180,7 +1174,7 @@
       sourcesContainer.style.display = "block";
       let cardsHtml = `
         <div class="sources-header">
-          <span>⚡</span> Grounded Sources (${sources.length} matching places · ${method || 'Hybrid RRF'})
+          <span>⚡</span> Grounded Sources (${sources.length} matching places${method ? ` · ${method}` : ''})
         </div>
         <div class="sources-cards-row">
       `;

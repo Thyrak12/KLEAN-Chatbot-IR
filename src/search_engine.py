@@ -5,13 +5,13 @@ Provides a unified single entry point to all Information Retrieval algorithms
 with structured metadata pre/post-filtering.
 """
 
+from __future__ import annotations
+
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
-from src.embeddings.embedding_model import EmbeddingModel
-from src.embeddings.vector_store import VectorStore
 from src.indexing.inverted_index import InvertedIndex
 from src.preprocessing.text_preprocessing import TextPreprocessor
 from src.rag.context_builder import ContextBuilder
@@ -26,6 +26,9 @@ from src.retrieval.tfidf import TFIDFRetriever
 from src.retrieval.vector_search import VectorSearcher
 from src.utils.data_loader import DataLoader
 from src.utils.document_converter import DocumentConverter
+
+if TYPE_CHECKING:
+    from src.embeddings.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -87,10 +90,13 @@ class SearchEngine:
             meta_file = self.vector_dir / "index_metadata.json"
             if idx_file.exists() and meta_file.exists():
                 try:
-                    self.vector_store = VectorStore.load(idx_file, meta_file)
+                    from src.embeddings.embedding_model import EmbeddingModel
+                    from src.embeddings.vector_store import VectorStore
+
+                    vector_store = VectorStore.load(idx_file, meta_file)
                     self.embedding_model = EmbeddingModel()
                     self.vector_searcher = VectorSearcher(
-                        vector_store=self.vector_store,
+                        vector_store=vector_store,
                         embedding_model=self.embedding_model,
                     )
                     self.hybrid_retriever = HybridRetriever(
@@ -100,6 +106,7 @@ class SearchEngine:
                         vector_weight=0.5,
                         rrf_k=60,
                     )
+                    self.vector_store = vector_store
                     logger.info("Vector store and Hybrid retriever loaded successfully.")
                 except Exception as e:
                     logger.warning("Failed to load vector database: %s", e)

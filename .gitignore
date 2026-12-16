@@ -29,6 +29,7 @@ ENV/
 vector_db/*.bin
 vector_db/*.index
 !vector_db/.gitkeep
+.render-cache/
 
 # Outputs and logs
 outputs/*
