@@ -971,9 +971,11 @@
     function handleWebSocketMessage(msg) {
       if (msg.type === "connected") {
         const tag = document.getElementById("retrieval-tag");
-        tag.textContent = msg.active_llm === "MockLLMClient"
-          ? `${msg.retrieval_system} · Demo answers`
-          : msg.retrieval_system;
+        const provider = {
+          DeepSeekLLMClient: "DeepSeek",
+          MockLLMClient: "Demo answers",
+        }[msg.active_llm];
+        tag.textContent = provider ? `${msg.retrieval_system} · ${provider}` : msg.retrieval_system;
         tag.hidden = false;
       } else if (msg.type === "status") {
         updateStreamingStatus(msg.message);

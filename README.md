@@ -366,7 +366,9 @@ Then visit:
 
 Connect the chatbot repository in Render and create a Blueprint from the branch containing `render.yaml`. The Blueprint defines one Python web service in Singapore on the Free plan. The build installs the keyword-search dependencies and downloads NLTK stopwords. The service uses Render's `$PORT` and checks `/health`.
 
-The demo uses BM25 to retrieve restaurants for chat and generates deterministic answers by default. The search API also offers TF-IDF and Boolean search. After deployment, open `/ui` for the chatbot or try `/api/v1/search?q=noodle&algorithm=bm25` for ranked keyword results. The Blueprint sets `LOAD_VECTOR_DB=false`. Local installs using `requirements.txt` still support semantic search once you run `python scripts/build_vector_db.py`.
+The service uses BM25 to find restaurants and DeepSeek Flash to write chat replies. Enter `DEEPSEEK_API_KEY` when Render prompts for it during Blueprint creation. For an existing service, add the key under **Environment** in the Render Dashboard. DeepSeek bills API usage separately from Render hosting.
+
+After deployment, open `/ui` for the chatbot or try `/api/v1/search?q=noodle&algorithm=bm25` for ranked keyword results. The search API also offers TF-IDF and Boolean search. The Blueprint sets `LOAD_VECTOR_DB=false`. Local installs using `requirements.txt` support semantic search after you run `python scripts/build_vector_db.py`.
 
 ### 4. Interactive Terminal CLI
 

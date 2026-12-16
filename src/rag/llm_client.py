@@ -86,6 +86,8 @@ class DeepSeekLLMClient(BaseLLMClient):
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if self.model == "deepseek-flash":
+            payload["thinking"] = {"type": "disabled"}
         try:
             resp = requests.post(self.api_url, headers=headers, json=payload, timeout=30)
             resp.raise_for_status()
@@ -117,6 +119,8 @@ class DeepSeekLLMClient(BaseLLMClient):
             "max_tokens": max_tokens,
             "stream": True,
         }
+        if self.model == "deepseek-flash":
+            payload["thinking"] = {"type": "disabled"}
         try:
             resp = requests.post(self.api_url, headers=headers, json=payload, stream=True, timeout=30)
             resp.raise_for_status()

@@ -13,7 +13,11 @@ services:
       - key: LOAD_VECTOR_DB
         value: "false"
       - key: LLM_PROVIDER
-        value: mock
+        value: deepseek
+      - key: LLM_MODEL
+        value: deepseek-flash
+      - key: DEEPSEEK_API_KEY
+        sync: false
       - key: NLTK_DATA
         value: .render-cache/nltk
       - key: OMP_NUM_THREADS
