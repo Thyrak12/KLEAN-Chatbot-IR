@@ -24,13 +24,14 @@ async def websocket_chat_endpoint(websocket: WebSocket):
     Including history replaces connection history, even when the list is empty.
     """
     await websocket.accept()
-    engine = get_search_engine()
     connection_history: list[ChatMessage] = []
 
+    engine = get_search_engine()
+    retrieval_system = "Hybrid RRF (BM25 + FAISS)" if engine.hybrid_retriever else "BM25"
     await websocket.send_json({
         "type": "connected",
-        "message": "Connected to KLEAN Chatbot (Hybrid IR + DeepSeek)",
-        "retrieval_system": "Hybrid RRF (BM25 + FAISS)",
+        "message": f"Connected to KLEAN Chatbot ({retrieval_system})",
+        "retrieval_system": retrieval_system,
         "active_llm": engine.llm_client.__class__.__name__,
     })
 
@@ -75,7 +76,7 @@ async def websocket_chat_endpoint(websocket: WebSocket):
 
             try:
                 sources, stream, meta = await asyncio.to_thread(
-                    engine.stream_chat,
+                    get_search_engine().stream_chat,
                     query=query,
                     top_k=request.top_k,
                     temperature=request.temperature,

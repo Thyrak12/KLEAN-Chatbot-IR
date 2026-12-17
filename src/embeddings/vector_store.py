@@ -4,18 +4,28 @@ Manages FAISS inner-product index for normalized cosine similarity search,
 vector insertions, top-k retrievals, and ID mappings.
 """
 
+import hashlib
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 
 import faiss
 import numpy as np
+
+if TYPE_CHECKING:
+    from src.embeddings.embedding_model import EmbeddingModel
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_INDEX_PATH = Path(__file__).resolve().parent.parent.parent / "vector_db" / "faiss_index.bin"
 DEFAULT_METADATA_PATH = Path(__file__).resolve().parent.parent.parent / "vector_db" / "index_metadata.json"
+
+
+def postgres_vector_dir() -> Path:
+    return Path(os.getenv("POSTGRES_VECTOR_DIR") or DEFAULT_INDEX_PATH.parent / "postgres")
 
 
 class VectorStore:
@@ -101,6 +111,61 @@ class VectorStore:
     def total_vectors(self) -> int:
         """Total vectors stored in index."""
         return self.index.ntotal
+
+    @classmethod
+    def for_corpus(
+        cls,
+        corpus: Dict[int, str],
+        model: "EmbeddingModel",
+        directory: Path,
+        *,
+        save: bool = False,
+        force: bool = False,
+    ) -> "VectorStore":
+        """Reuse an exact corpus's persisted index or build it in memory.
+
+        The index positions follow sorted document IDs, so the same corpus
+        supplies both the cache key and the mapping back to its records.
+        """
+        documents = sorted(corpus.items())
+        fingerprint = hashlib.sha256(json.dumps(
+            [model.model_name, model.passage_prefix, documents], ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        path = directory / f"faiss-{fingerprint}.bin"
+        dimension = model.get_dimension()
+        ids = [doc_id for doc_id, _ in documents]
+        store = cls(dimension=dimension)
+        if path.exists() and not force:
+            try:
+                index = faiss.read_index(str(path))
+                if (
+                    index.d != dimension
+                    or index.ntotal != len(ids)
+                    or index.metric_type != faiss.METRIC_INNER_PRODUCT
+                ):
+                    raise ValueError("FAISS index does not match corpus size, dimension, or metric")
+            except (RuntimeError, ValueError) as exc:
+                logger.warning("Rebuilding unreadable corpus index %s: %s", path, exc)
+            else:
+                store.index = index
+                store.idx_to_doc_id = ids
+                store.doc_id_to_idx = {doc_id: pos for pos, doc_id in enumerate(ids)}
+                logger.info("Loaded FAISS index for %d restaurant documents from %s", len(ids), path)
+                return store
+
+        vectors = model.encode_passages([text for _, text in documents], show_progress_bar=save)
+        store.add(vectors, ids)
+        if save:
+            directory.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as temp:
+                staged = Path(temp.name)
+            try:
+                faiss.write_index(store.index, str(staged))
+                staged.replace(path)
+            finally:
+                staged.unlink(missing_ok=True)
+            logger.info("Saved FAISS corpus index to %s", path)
+        return store
 
     def save(
         self,

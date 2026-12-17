@@ -6,8 +6,11 @@ Provides RESTful API endpoints for:
   - Restaurant Details & Statistics (/api/v1/restaurants, /api/v1/stats)
 """
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import logging
+import math
+import os
 from pathlib import Path
 import sys
 
@@ -27,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from app.routes.chat import router as chat_router
 from app.routes.search import router as search_router
 from app.routes.ws_chat import router as ws_chat_router
-from app.services.search_service import get_search_engine
+from app.services.search_service import get_search_engine, refresh_search_engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("app.main")
@@ -40,10 +43,22 @@ INDEX_HTML_PATH = STATIC_DIR / "index.html"
 async def lifespan(app: FastAPI):
     """Application lifespan manager to preload SearchEngine on server startup."""
     logger.info("Preloading SearchEngine & Inverted Index on startup...")
-    _ = get_search_engine()
+    engine = get_search_engine()
+    refresh_task = None
+    if engine.loader.uses_postgres:
+        interval = float(os.getenv("RESTAURANT_REFRESH_SECONDS", "30"))
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("RESTAURANT_REFRESH_SECONDS must be a positive number.")
+        refresh_task = asyncio.create_task(refresh_search_engine(interval))
     logger.info("SearchEngine ready to handle requests.")
-    yield
-    logger.info("Shutting down application...")
+    try:
+        yield
+    finally:
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
+        logger.info("Shutting down application...")
 
 
 app = FastAPI(

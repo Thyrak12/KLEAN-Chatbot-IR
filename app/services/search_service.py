@@ -1,6 +1,8 @@
 """Search service provider and dependency injection for FastAPI."""
 
+import asyncio
 import logging
+import os
 from typing import Optional
 
 from src.search_engine import SearchEngine
@@ -15,7 +17,8 @@ def get_search_engine() -> SearchEngine:
     global _search_engine_instance
     if _search_engine_instance is None:
         logger.info("Initializing global SearchEngine instance for API...")
-        _search_engine_instance = SearchEngine()
+        load_vector_db = os.getenv("LOAD_VECTOR_DB", "true").strip().lower() == "true"
+        _search_engine_instance = SearchEngine(load_vector_db=load_vector_db)
     return _search_engine_instance
 
 
@@ -23,3 +26,18 @@ def set_search_engine(engine: SearchEngine) -> None:
     """Explicitly set the search engine instance (used in tests or custom setups)."""
     global _search_engine_instance
     _search_engine_instance = engine
+
+
+async def refresh_search_engine(interval: float) -> None:
+    """Publish fully rebuilt PostgreSQL snapshots while the app is serving traffic."""
+    while True:
+        await asyncio.sleep(interval)
+        engine = get_search_engine()
+        try:
+            refreshed = await asyncio.to_thread(engine.refreshed)
+        except Exception:
+            logger.exception("PostgreSQL restaurant refresh failed. Serving the last successful snapshot.")
+        else:
+            if refreshed is not engine and get_search_engine() is engine:
+                set_search_engine(refreshed)
+                logger.info("Published refreshed restaurant indexes for %d records.", len(refreshed.records))

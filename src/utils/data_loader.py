@@ -1,16 +1,17 @@
 """Data loader utility for the KLEAN Chatbot restaurant dataset.
 
-Responsible for loading, validating, and filtering structured restaurant
-records while preserving original data intact. Supports both standard JSON
-and GeoJSON inputs.
+Loads and validates structured restaurant records from PostgreSQL, JSON,
+or GeoJSON.
 """
 
 from copy import deepcopy
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Union
 
+from dotenv import load_dotenv
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,8 @@ REQUIRED_FIELDS: Set[str] = {
     "longitude",
 }
 
-DEFAULT_DATASET_PATH = Path(__file__).resolve().parent.parent.parent / "dataset" / "restaurants.json"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DATASET_PATH = PROJECT_ROOT / "dataset" / "restaurants.json"
 
 
 def clean_category_tag(tag: str) -> str:
@@ -42,22 +44,49 @@ def clean_category_tag(tag: str) -> str:
 class DataLoader:
     """Loads, validates, and provides structured access to restaurant records."""
 
-    def __init__(self, file_path: Optional[Union[str, Path]] = None):
-        """Initialize DataLoader with a file path (JSON or GeoJSON).
-
-        Args:
-            file_path: Path to dataset file. Defaults to dataset/restaurants.json.
-        """
+    def __init__(
+        self,
+        file_path: Optional[Union[str, Path]] = None,
+        *,
+        database_url: Optional[str] = None,
+        relation: str = "public.restaurants",
+    ):
         self.file_path = Path(file_path) if file_path else DEFAULT_DATASET_PATH
+        self.database_url = database_url
+        self.relation = relation
+        self._loaded = False
         self._raw_data: List[Dict[str, Any]] = []
         self._id_index: Dict[int, Dict[str, Any]] = {}
 
-    def load(self) -> List[Dict[str, Any]]:
-        """Load and validate restaurant records from JSON or GeoJSON file.
+    @classmethod
+    def from_environment(cls) -> "DataLoader":
+        """Use the restaurant source configured for the app and index builder."""
+        load_dotenv(PROJECT_ROOT / ".env")
+        return cls(
+            database_url=os.getenv("DATABASE_URL"),
+            relation=os.getenv("RESTAURANT_RELATION", "public.restaurants"),
+        )
 
-        Returns:
-            List of deep-copied restaurant record dictionaries conforming to schema.
-        """
+    @property
+    def uses_postgres(self) -> bool:
+        return self.database_url is not None
+
+    def load(self) -> List[Dict[str, Any]]:
+        """Load and validate restaurant records from PostgreSQL or a dataset file."""
+        if self.uses_postgres:
+            records = self._load_postgres()
+            source = f"PostgreSQL relation {self.relation}"
+        else:
+            records = self._load_file()
+            source = self.file_path
+
+        self._raw_data = records
+        self._id_index = {rec["id"]: rec for rec in records}
+        self._loaded = True
+        logger.info("Successfully loaded %d restaurant records from %s", len(records), source)
+        return deepcopy(records)
+
+    def _load_file(self) -> List[Dict[str, Any]]:
         if not self.file_path.exists():
             # If restaurants.json was requested but missing, check for geojson in dataset/
             dataset_dir = self.file_path.parent
@@ -72,18 +101,68 @@ class DataLoader:
             data = json.load(f)
 
         if isinstance(data, dict) and data.get("type") == "FeatureCollection":
-            # Real GeoJSON dataset format
-            records = self._parse_geojson(data)
-        elif isinstance(data, list):
-            # Standard restaurant list format
-            records = self._parse_json_list(data)
-        else:
-            raise ValueError(f"Unsupported dataset format in {self.file_path}")
+            return self._parse_geojson(data)
+        if isinstance(data, list):
+            return self._parse_json_list(data)
+        raise ValueError(f"Unsupported dataset format in {self.file_path}")
 
-        self._raw_data = records
-        self._id_index = {rec["id"]: rec for rec in records}
-        logger.info("Successfully loaded %d restaurant records from %s", len(self._raw_data), self.file_path)
-        return deepcopy(self._raw_data)
+    def _load_postgres(self) -> List[Dict[str, Any]]:
+        if not self.database_url or not self.database_url.strip():
+            raise ValueError("DATABASE_URL is empty. Set a PostgreSQL URL or remove the setting.")
+        relation_parts = self.relation.split(".")
+        if len(relation_parts) != 2 or not all(relation_parts):
+            raise ValueError("RESTAURANT_RELATION must be a qualified PostgreSQL name (schema.table or schema.view).")
+
+        import psycopg
+        from psycopg import sql
+        from psycopg.rows import dict_row
+
+        query = sql.SQL("SELECT {} FROM {} ORDER BY id").format(
+            sql.SQL(", ").join(sql.Identifier(field) for field in sorted(REQUIRED_FIELDS)),
+            sql.Identifier(*relation_parts),
+        )
+        try:
+            with psycopg.connect(self.database_url, connect_timeout=5, row_factory=dict_row) as conn:
+                conn.read_only = True
+                conn.execute("SET LOCAL statement_timeout = '15s'")
+                records = conn.execute(query).fetchall()
+        except psycopg.Error as exc:
+            reason = f"SQLSTATE {exc.sqlstate}" if exc.sqlstate else type(exc).__name__
+            raise RuntimeError(
+                f"Could not read PostgreSQL restaurant relation {self.relation} ({reason}). "
+                "Check DATABASE_URL, SELECT permissions, and the required columns."
+            ) from None
+
+        seen_ids = set()
+        for record in records:
+            restaurant_id = record["id"]
+            if (
+                type(restaurant_id) is not int
+                or abs(restaurant_id) > 2**53 - 1
+                or restaurant_id in seen_ids
+            ):
+                raise ValueError("PostgreSQL restaurant IDs must be unique integers within the web client's safe range.")
+            seen_ids.add(restaurant_id)
+            for field in ("name", "category"):
+                if not isinstance(record[field], str) or not record[field].strip():
+                    raise ValueError(f"PostgreSQL restaurant {restaurant_id} needs a non-empty {field}.")
+            if record["sub_category"] is None:
+                record["sub_category"] = []
+            if not isinstance(record["sub_category"], list) or not all(
+                isinstance(category, str) for category in record["sub_category"]
+            ):
+                raise ValueError(f"PostgreSQL restaurant {restaurant_id} needs a list of text subcategories.")
+            for field in ("address", "postal_code", "website", "phone", "email"):
+                if record[field] is not None:
+                    record[field] = str(record[field])
+            for field, limit in (("latitude", 90), ("longitude", 180)):
+                if record[field] is not None:
+                    value = float(record[field])
+                    if not -limit <= value <= limit:
+                        raise ValueError(f"PostgreSQL restaurant {restaurant_id} has an invalid {field}.")
+                    record[field] = value
+            record["coordinates"] = {field: record[field] for field in ("latitude", "longitude")}
+        return records
 
     def _parse_json_list(self, data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Validate and parse a standard list of restaurant records."""
@@ -163,33 +242,33 @@ class DataLoader:
     @property
     def records(self) -> List[Dict[str, Any]]:
         """Return a copy of the loaded records."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         return deepcopy(self._raw_data)
 
     def get_by_id(self, restaurant_id: int) -> Optional[Dict[str, Any]]:
         """Retrieve a single restaurant record by its ID."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         record = self._id_index.get(restaurant_id)
         return deepcopy(record) if record is not None else None
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert loaded restaurant records into a Pandas DataFrame."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         return pd.DataFrame(self._raw_data)
 
     def get_categories(self) -> List[str]:
         """Get unique primary categories across all restaurants."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         cats = {rec["category"] for rec in self._raw_data if rec.get("category")}
         return sorted(list(cats))
 
     def get_sub_categories(self) -> List[str]:
         """Get unique subcategories across all restaurants."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         subcats: Set[str] = set()
         for rec in self._raw_data:
@@ -208,7 +287,7 @@ class DataLoader:
         district_keyword: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Filter records by structured attributes (metadata filtering)."""
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
 
         results: List[Dict[str, Any]] = []
@@ -237,6 +316,6 @@ class DataLoader:
         return results
 
     def __len__(self) -> int:
-        if not self._raw_data:
+        if not self._loaded:
             self.load()
         return len(self._raw_data)

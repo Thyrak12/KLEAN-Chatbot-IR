@@ -4,13 +4,14 @@ Encodes user queries via EmbeddingModel and performs nearest-neighbor
 cosine similarity search in FAISS VectorStore.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import numpy as np
-
-from src.embeddings.embedding_model import EmbeddingModel
-from src.embeddings.vector_store import VectorStore
+if TYPE_CHECKING:
+    from src.embeddings.embedding_model import EmbeddingModel
+    from src.embeddings.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,11 @@ class VectorSearcher:
             embedding_model: EmbeddingModel instance for encoding queries.
         """
         self.vector_store = vector_store
-        self.embedding_model = embedding_model or EmbeddingModel()
+        if embedding_model is None:
+            from src.embeddings.embedding_model import EmbeddingModel
+
+            embedding_model = EmbeddingModel()
+        self.embedding_model = embedding_model
 
     def search(self, query: str, top_k: int = 10) -> List[Dict[str, Any]]:
         """Search the FAISS vector index for documents matching the query.

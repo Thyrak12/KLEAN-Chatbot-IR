@@ -1,6 +1,7 @@
 """Precompute and persist dense embeddings and FAISS index for all restaurants.
 
-Generates:
+With PostgreSQL, writes a FAISS index keyed to the loaded corpus under
+vector_db/postgres/ or POSTGRES_VECTOR_DIR. With a bundled dataset, generates:
   - vector_db/embeddings.npy
   - vector_db/embedding_metadata.json
   - vector_db/faiss_index.bin
@@ -20,7 +21,7 @@ from src.utils.data_loader import DataLoader
 from src.utils.document_converter import DocumentConverter
 from src.embeddings.embedding_model import EmbeddingModel
 from src.embeddings.embedding_generator import EmbeddingGenerator
-from src.embeddings.vector_store import VectorStore
+from src.embeddings.vector_store import VectorStore, postgres_vector_dir
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("build_vector_db")
@@ -31,10 +32,8 @@ def build_vector_database(force_regenerate: bool = False):
     start_time = time.time()
 
     # 1. Load dataset
-    dataset_path = PROJECT_ROOT / "dataset" / "restaurants.json"
-    loader = DataLoader(dataset_path)
+    loader = DataLoader.from_environment()
     records = loader.load()
-    logger.info("Loaded %d restaurant records from %s", len(records), dataset_path)
 
     # 2. Convert to search documents
     converter = DocumentConverter()
@@ -44,6 +43,13 @@ def build_vector_database(force_regenerate: bool = False):
 
     # 3. Initialize Embedding Model & Generator
     model = EmbeddingModel()
+    if loader.uses_postgres:
+        store = VectorStore.for_corpus(
+            corpus, model, postgres_vector_dir(), save=True, force=force_regenerate,
+        )
+        logger.info("PostgreSQL corpus index ready with %d vectors.", store.total_vectors)
+        return
+
     vector_dir = PROJECT_ROOT / "vector_db"
     generator = EmbeddingGenerator(embedding_model=model, vector_dir=vector_dir)
 

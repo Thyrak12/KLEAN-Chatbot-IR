@@ -5,13 +5,12 @@ Provides a unified single entry point to all Information Retrieval algorithms
 with structured metadata pre/post-filtering.
 """
 
+from copy import copy
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
-from src.embeddings.embedding_model import EmbeddingModel
-from src.embeddings.vector_store import VectorStore
 from src.indexing.inverted_index import InvertedIndex
 from src.preprocessing.text_preprocessing import TextPreprocessor
 from src.rag.context_builder import ContextBuilder
@@ -24,12 +23,14 @@ from src.retrieval.boolean_retrieval import BooleanRetriever
 from src.retrieval.hybrid import HybridRetriever
 from src.retrieval.tfidf import TFIDFRetriever
 from src.retrieval.vector_search import VectorSearcher
-from src.utils.data_loader import DataLoader
+from src.utils.data_loader import DEFAULT_DATASET_PATH, DataLoader
 from src.utils.document_converter import DocumentConverter
+
+if TYPE_CHECKING:
+    from src.embeddings.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DATASET_PATH = Path(__file__).resolve().parent.parent / "dataset" / "restaurants.json"
 DEFAULT_VECTOR_DIR = Path(__file__).resolve().parent.parent / "vector_db"
 
 
@@ -46,19 +47,42 @@ class SearchEngine:
         """Initialize SearchEngine.
 
         Args:
-            dataset_path: Path to restaurants.json.
+            dataset_path: Explicit local dataset path. Otherwise use the configured source.
             vector_dir: Path to directory containing faiss_index.bin and metadata.
             llm_client: Optional pre-configured LLM client.
             load_vector_db: Whether to load FAISS vector index.
         """
         self.dataset_path = Path(dataset_path) if dataset_path else DEFAULT_DATASET_PATH
+        self.loader = DataLoader(dataset_path) if dataset_path else DataLoader.from_environment()
         self.vector_dir = Path(vector_dir) if vector_dir else DEFAULT_VECTOR_DIR
+        if vector_dir is None and load_vector_db and self.loader.uses_postgres:
+            from src.embeddings.vector_store import postgres_vector_dir
 
-        logger.info("Initializing SearchEngine with dataset: %s", self.dataset_path)
+            self.vector_dir = postgres_vector_dir()
+        self._load_vector_db = load_vector_db
+        records = self.loader.load()
+        self.preprocessor = TextPreprocessor()
+        self.prompt_manager = PromptManager()
+        self.llm_client = llm_client or get_llm_client(fallback_to_mock=True)
+        self._build_indexes(records)
 
-        # 1. Load Data
-        self.loader = DataLoader(self.dataset_path)
-        self.records = self.loader.load()
+    def refreshed(self) -> "SearchEngine":
+        """Read PostgreSQL and return a replacement snapshot if records changed."""
+        if not self.loader.uses_postgres:
+            return self
+        loader = DataLoader(database_url=self.loader.database_url, relation=self.loader.relation)
+        records = loader.load()
+        if records == self.records:
+            return self
+        updated = copy(self)
+        updated.loader = loader
+        updated._build_indexes(records, previous=self)
+        return updated
+
+    def _build_indexes(
+        self, records: List[Dict[str, Any]], previous: Optional["SearchEngine"] = None,
+    ) -> None:
+        self.records = records
         self.records_by_id = {r["id"]: r for r in self.records}
 
         # 2. Document Conversion
@@ -67,7 +91,6 @@ class SearchEngine:
         self.corpus = self.converter.get_corpus()
 
         # 3. Text Preprocessing & Inverted Index
-        self.preprocessor = TextPreprocessor()
         self.tokenized_corpus = self.preprocessor.preprocess_documents(self.corpus)
         self.index = InvertedIndex()
         self.index.build(self.tokenized_corpus)
@@ -78,36 +101,37 @@ class SearchEngine:
         self.bm25_retriever = BM25Retriever(self.index, self.preprocessor)
 
         # 5. Dense Vector & Hybrid Retrievers
-        self.vector_store: Optional[VectorStore] = None
+        self.vector_store: Optional["VectorStore"] = None
         self.vector_searcher: Optional[VectorSearcher] = None
         self.hybrid_retriever: Optional[HybridRetriever] = None
 
-        if load_vector_db:
+        if self._load_vector_db and self.loader.uses_postgres:
+            from src.embeddings.embedding_model import EmbeddingModel
+            from src.embeddings.vector_store import VectorStore
+
+            self.embedding_model = previous.embedding_model if previous else EmbeddingModel()
+            if previous and previous.corpus == self.corpus:
+                self.vector_store = previous.vector_store
+            else:
+                self.vector_store = VectorStore.for_corpus(self.corpus, self.embedding_model, self.vector_dir)
+            self._configure_vector_retrievers()
+        elif self._load_vector_db:
             idx_file = self.vector_dir / "faiss_index.bin"
             meta_file = self.vector_dir / "index_metadata.json"
             if idx_file.exists() and meta_file.exists():
                 try:
+                    from src.embeddings.embedding_model import EmbeddingModel
+                    from src.embeddings.vector_store import VectorStore
+
                     self.vector_store = VectorStore.load(idx_file, meta_file)
                     self.embedding_model = EmbeddingModel()
-                    self.vector_searcher = VectorSearcher(
-                        vector_store=self.vector_store,
-                        embedding_model=self.embedding_model,
-                    )
-                    self.hybrid_retriever = HybridRetriever(
-                        bm25_retriever=self.bm25_retriever,
-                        vector_searcher=self.vector_searcher,
-                        bm25_weight=0.5,
-                        vector_weight=0.5,
-                        rrf_k=60,
-                    )
+                    self._configure_vector_retrievers()
                     logger.info("Vector store and Hybrid retriever loaded successfully.")
                 except Exception as e:
                     logger.warning("Failed to load vector database: %s", e)
 
         # 6. RAG Pipeline
         self.context_builder = ContextBuilder(records_by_id=self.records_by_id)
-        self.prompt_manager = PromptManager()
-        self.llm_client = llm_client or get_llm_client(fallback_to_mock=True)
 
         if self.hybrid_retriever:
             rag_retriever = self.hybrid_retriever
@@ -126,6 +150,18 @@ class SearchEngine:
         )
 
         logger.info("SearchEngine fully initialized and ready.")
+
+    def _configure_vector_retrievers(self) -> None:
+        self.vector_searcher = VectorSearcher(
+            vector_store=self.vector_store, embedding_model=self.embedding_model,
+        )
+        self.hybrid_retriever = HybridRetriever(
+            bm25_retriever=self.bm25_retriever,
+            vector_searcher=self.vector_searcher,
+            bm25_weight=0.5,
+            vector_weight=0.5,
+            rrf_k=60,
+        )
 
     def search(
         self,
