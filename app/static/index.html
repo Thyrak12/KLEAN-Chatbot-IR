@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <title>KLEAN — Phnom Penh Restaurant AI Chat</title>
 
   <!-- Google Fonts: Inter & Khmer Battambang -->
@@ -19,6 +19,7 @@
 
   <style>
     :root {
+      --app-height: 100vh;
       --bg-chat: #212121;
       --bg-sidebar: #171717;
       --bg-card: #2f2f2f;
@@ -35,6 +36,10 @@
       --user-bubble: #2f2f2f;
     }
 
+    @supports (height: 100dvh) {
+      :root { --app-height: 100dvh; }
+    }
+
     * {
       box-sizing: border-box;
       margin: 0;
@@ -45,7 +50,7 @@
     body {
       background-color: var(--bg-chat);
       color: var(--text-main);
-      height: 100vh;
+      height: var(--app-height);
       display: flex;
       overflow: hidden;
     }
@@ -66,6 +71,14 @@
       transform: translateX(-100%);
       width: 0;
       border-right: none;
+      visibility: hidden;
+    }
+
+    #sidebar-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 90;
     }
 
     .sidebar-header {
@@ -233,9 +246,9 @@
     /* ================= MAIN CHAT CONTAINER ================= */
     #main {
       flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
-      height: 100vh;
       position: relative;
       background: var(--bg-chat);
     }
@@ -243,6 +256,7 @@
     /* Top Bar */
     header {
       height: 52px;
+      flex-shrink: 0;
       padding: 0 16px;
       display: flex;
       align-items: center;
@@ -265,6 +279,7 @@
       cursor: pointer;
       width: 34px;
       height: 34px;
+      flex-shrink: 0;
       border-radius: 8px;
       display: flex;
       align-items: center;
@@ -310,7 +325,9 @@
     /* Messages Thread */
     #chat-messages {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
+      overscroll-behavior-y: contain;
       padding: 24px 0 32px 0;
       scroll-behavior: smooth;
     }
@@ -415,9 +432,11 @@
     }
 
     .message-bubble {
+      min-width: 0;
       max-width: 85%;
       line-height: 1.6;
       font-size: 0.95rem;
+      overflow-wrap: anywhere;
     }
 
     .message-row.user .message-bubble {
@@ -578,6 +597,15 @@
     }
 
     /* Markdown Styling Inside Assistant */
+    .prose, .prose pre {
+      overflow-x: auto;
+    }
+
+    .prose img {
+      max-width: 100%;
+      height: auto;
+    }
+
     .prose p {
       margin-bottom: 12px;
     }
@@ -617,6 +645,7 @@
 
     .message-meta {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 12px;
       margin-top: 8px;
@@ -644,6 +673,7 @@
 
     /* ================= BOTTOM INPUT BAR ================= */
     .chat-bottom {
+      flex-shrink: 0;
       padding: 12px 16px 20px 16px;
       background: linear-gradient(180deg, transparent, var(--bg-chat) 20%);
     }
@@ -669,6 +699,7 @@
 
     #user-prompt {
       flex: 1;
+      min-width: 0;
       background: transparent;
       border: none;
       outline: none;
@@ -731,7 +762,7 @@
       top: 0;
       right: 0;
       width: 480px;
-      height: 100vh;
+      height: var(--app-height);
       background: var(--bg-sidebar);
       border-left: 1px solid var(--border);
       box-shadow: -8px 0 24px rgba(0, 0, 0, 0.5);
@@ -765,6 +796,7 @@
 
     #leaflet-map {
       flex: 1;
+      min-height: 0;
       width: 100%;
     }
 
@@ -803,13 +835,152 @@
       50% { opacity: 0; }
     }
 
-    @media (max-width: 768px) {
-      #sidebar {
+    @media (max-width: 768px), (hover: none) and (pointer: coarse) and (max-height: 500px) {
+      #sidebar, #sidebar.collapsed {
         position: fixed;
-        height: 100vh;
+        inset: 0 auto auto 0;
+        width: min(300px, 86vw);
+        height: var(--app-height);
+        padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+        border-right: 1px solid var(--border);
+        transform: translateX(-100%);
+        visibility: hidden;
+        transition: transform 0.25s ease, visibility 0.25s;
       }
+
+      #sidebar.mobile-open {
+        transform: translateX(0);
+        visibility: visible;
+      }
+
+      .history-item {
+        padding: 0 6px 0 10px;
+      }
+
+      .history-delete-btn {
+        opacity: 1;
+        min-width: 44px;
+        min-height: 44px;
+      }
+
+      .icon-btn, .send-btn {
+        width: 44px;
+        height: 44px;
+      }
+
+      .new-chat-btn, .sidebar-pill-btn {
+        min-height: 44px;
+      }
+
+      header {
+        height: auto;
+        min-height: calc(52px + env(safe-area-inset-top));
+        padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+      }
+
+      .header-left {
+        gap: 6px;
+      }
+
+      .model-selector {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        padding: 4px 0;
+      }
+
+      #chat-messages {
+        padding: 16px 0;
+      }
+
+      .chat-inner {
+        gap: 18px;
+        padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+      }
+
+      .welcome-container {
+        margin-top: clamp(0px, calc(var(--app-height) - 560px), 32px);
+      }
+
+      .welcome-avatar {
+        width: 48px;
+        height: 48px;
+        margin-bottom: 12px;
+        font-size: 24px;
+      }
+
+      .welcome-title {
+        font-size: 1.35rem;
+      }
+
+      .welcome-subtitle {
+        margin-bottom: 16px;
+      }
+
+      .suggestions-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+        gap: 8px;
+      }
+
+      .suggestion-card {
+        padding: 9px 12px;
+      }
+
+      .message-row {
+        gap: 8px;
+      }
+
+      .message-row.assistant .message-bubble {
+        max-width: 100%;
+      }
+
+      .source-mini-card {
+        width: min(220px, 85%);
+        min-width: 0;
+      }
+
+      .source-mini-btn, .copy-btn {
+        min-height: 44px;
+      }
+
+      .chat-bottom {
+        padding: 6px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      }
+
+      .input-box-wrapper {
+        align-items: center;
+        padding: 4px 5px 4px 12px;
+        gap: 6px;
+      }
+
+      #user-prompt {
+        font-size: 16px;
+        max-height: min(200px, calc(var(--app-height) * 0.3));
+      }
+
+      .input-disclaimer {
+        margin-top: 4px;
+      }
+
       #map-modal {
         width: 100%;
+        border-left: none;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      }
+
+      .map-modal-header {
+        padding: 4px 12px;
+      }
+
+      .map-info-panel {
+        max-height: 25%;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
+      }
+
+      .leaflet-popup-content {
+        max-width: calc(100vw - 80px);
+        overflow-wrap: anywhere;
       }
     }
   </style>
@@ -850,13 +1021,14 @@
       </div>
     </div>
   </aside>
+  <div id="sidebar-backdrop" hidden aria-hidden="true"></div>
 
   <!-- ================= MAIN CHAT ================= -->
   <main id="main">
     <!-- Header -->
     <header>
       <div class="header-left">
-        <button class="icon-btn" id="toggle-sidebar-btn" title="Toggle sidebar">☰</button>
+        <button class="icon-btn" id="toggle-sidebar-btn" title="Toggle sidebar" aria-controls="sidebar">☰</button>
         <div class="model-selector">
           <span>KLEAN Chatbot</span>
           <span class="model-tag">Hybrid RRF · DeepSeek</span>
@@ -903,7 +1075,7 @@
     <!-- Bottom Input -->
     <div class="chat-bottom">
       <div class="input-box-wrapper">
-        <textarea id="user-prompt" rows="1" placeholder="Ask about restaurants, cuisines, vibes, or neighborhoods in Phnom Penh..."></textarea>
+        <textarea id="user-prompt" rows="1" aria-label="Message" enterkeyhint="send" placeholder="Ask about restaurants, cuisines, vibes, or neighborhoods in Phnom Penh..."></textarea>
         <button class="send-btn" id="send-btn" title="Send message">↑</button>
       </div>
       <div class="input-disclaimer">
@@ -913,12 +1085,12 @@
   </main>
 
   <!-- ================= MAP DRAWER ================= -->
-  <div id="map-modal">
+  <div id="map-modal" inert>
     <div class="map-modal-header">
       <div class="map-modal-title">
         <span>🗺️</span> Phnom Penh Restaurant Map
       </div>
-      <button class="icon-btn" id="close-map-btn">✕</button>
+      <button class="icon-btn" id="close-map-btn" title="Close map">✕</button>
     </div>
     <div id="leaflet-map"></div>
     <div class="map-info-panel" id="map-info-panel">
@@ -931,6 +1103,13 @@
     const STORAGE_KEY = "klean_chat_sessions_v2";
     const HISTORY_LIMIT = 12;
     const HISTORY_CONTENT_LIMIT = 2000;
+    const mobileLayout = window.matchMedia("(max-width: 768px), (hover: none) and (pointer: coarse) and (max-height: 500px)");
+    const sidebar = document.getElementById("sidebar");
+    const sidebarToggle = document.getElementById("toggle-sidebar-btn");
+    const sidebarClose = document.getElementById("sidebar-close-btn");
+    const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+    const main = document.getElementById("main");
+    const promptInput = document.getElementById("user-prompt");
     let sessions = [];
     let currentSessionId = null;
     let ws = null;
@@ -939,6 +1118,7 @@
     let currentStreamingSources = [];
     let map = null;
     let mapMarkers = [];
+    let mapTrigger = null;
 
     // ================= WEBSOCKET SETUP =================
     function initWebSocket() {
@@ -1033,6 +1213,7 @@
       saveSessions();
       renderHistoryList();
       renderCurrentSessionMessages();
+      closeMobileSidebar();
     }
 
     function getCurrentSession() {
@@ -1071,6 +1252,7 @@
       currentSessionId = sessionId;
       renderHistoryList();
       renderCurrentSessionMessages();
+      closeMobileSidebar();
     }
 
     function deleteSession(sessionId) {
@@ -1107,6 +1289,7 @@
 
       if (!session || session.messages.length === 0) {
         welcome.style.display = "flex";
+        document.getElementById("chat-messages").scrollTo({ top: 0, behavior: "instant" });
       } else {
         welcome.style.display = "none";
         session.messages.forEach(msg => {
@@ -1116,8 +1299,8 @@
             appendAssistantBubble(msg.content, msg.sources, msg.latency_ms, msg.retrieval_method);
           }
         });
+        scrollToBottom();
       }
-      scrollToBottom();
     }
 
     function appendUserBubble(text, save = true) {
@@ -1356,6 +1539,46 @@
     }
 
     // ================= UI HELPERS =================
+    function isSidebarOpen() {
+      return mobileLayout.matches ? sidebar.classList.contains("mobile-open") : !sidebar.classList.contains("collapsed");
+    }
+
+    function syncSidebar() {
+      const open = isSidebarOpen();
+      const overlay = mobileLayout.matches && open;
+      const restoreFocus = !open && sidebar.contains(document.activeElement);
+      sidebar.inert = !open;
+      sidebarToggle.setAttribute("aria-expanded", String(open));
+      sidebarBackdrop.hidden = !overlay;
+      main.inert = overlay;
+      if (restoreFocus) sidebarToggle.focus();
+    }
+
+    function setSidebarOpen(open) {
+      if (mobileLayout.matches) {
+        sidebar.classList.toggle("mobile-open", open);
+      } else {
+        sidebar.classList.toggle("collapsed", !open);
+      }
+      syncSidebar();
+      if (mobileLayout.matches) (open ? sidebarClose : sidebarToggle).focus();
+    }
+
+    function closeMobileSidebar() {
+      if (mobileLayout.matches && isSidebarOpen()) setSidebarOpen(false);
+    }
+
+    function syncAppHeight() {
+      const viewport = window.visualViewport;
+      const style = document.documentElement.style;
+      // Mobile Safari can shrink the visual viewport without resizing the layout viewport.
+      if (mobileLayout.matches && document.activeElement === promptInput && viewport?.scale === 1) {
+        style.setProperty("--app-height", `${viewport.height}px`);
+      } else {
+        style.removeProperty("--app-height");
+      }
+    }
+
     function toggleSendButtonState() {
       const btn = document.getElementById("send-btn");
       const input = document.getElementById("user-prompt");
@@ -1384,7 +1607,7 @@
 
     function adjustTextareaHeight(textarea) {
       textarea.style.height = "auto";
-      textarea.style.height = Math.min(textarea.scrollHeight, 200) + "px";
+      textarea.style.height = textarea.scrollHeight + "px";
       toggleSendButtonState();
     }
 
@@ -1426,15 +1649,23 @@
     }
 
     function openMapDrawer() {
+      closeMobileSidebar();
       const modal = document.getElementById("map-modal");
+      if (modal.classList.contains("open")) return;
+      mapTrigger = document.activeElement;
+      modal.inert = false;
       modal.classList.add("open");
       initMap();
       setTimeout(() => map.invalidateSize(), 300);
+      document.getElementById("close-map-btn").focus();
     }
 
     function closeMapDrawer() {
       const modal = document.getElementById("map-modal");
       modal.classList.remove("open");
+      modal.inert = true;
+      mapTrigger?.focus();
+      mapTrigger = null;
     }
 
     function focusRestaurantOnMap(lat, lon, name, address, phone) {
@@ -1459,35 +1690,52 @@
 
     // ================= EVENT LISTENERS =================
     document.addEventListener("DOMContentLoaded", () => {
+      syncSidebar();
       initWebSocket();
       loadSessions();
 
-      const promptInput = document.getElementById("user-prompt");
       promptInput.addEventListener("input", () => adjustTextareaHeight(promptInput));
       promptInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.shiftKey) {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           sendMessage();
         }
       });
+      promptInput.addEventListener("focus", syncAppHeight);
+      promptInput.addEventListener("blur", syncAppHeight);
+      window.visualViewport?.addEventListener("resize", syncAppHeight);
 
-      document.getElementById("send-btn").addEventListener("click", sendMessage);
+      const sendButton = document.getElementById("send-btn");
+      sendButton.addEventListener("pointerdown", (event) => {
+        // Keep the keyboard open so the composer stays in place through the tap.
+        if (mobileLayout.matches && document.activeElement === promptInput) event.preventDefault();
+      });
+      sendButton.addEventListener("click", sendMessage);
       document.getElementById("new-chat-btn").addEventListener("click", createNewSession);
       document.getElementById("clear-chats-btn").addEventListener("click", clearAllSessions);
 
       // Sidebar toggles
-      const sidebar = document.getElementById("sidebar");
-      document.getElementById("toggle-sidebar-btn").addEventListener("click", () => {
-        sidebar.classList.toggle("collapsed");
-      });
-      document.getElementById("sidebar-close-btn").addEventListener("click", () => {
-        sidebar.classList.add("collapsed");
+      sidebarToggle.addEventListener("click", () => setSidebarOpen(!isSidebarOpen()));
+      sidebarClose.addEventListener("click", () => setSidebarOpen(false));
+      sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+      mobileLayout.addEventListener("change", () => {
+        sidebar.classList.remove("mobile-open");
+        syncSidebar();
+        syncAppHeight();
       });
 
       // Map Drawer buttons
       document.getElementById("open-map-btn").addEventListener("click", openMapDrawer);
       document.getElementById("header-map-btn").addEventListener("click", openMapDrawer);
       document.getElementById("close-map-btn").addEventListener("click", closeMapDrawer);
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        if (document.getElementById("map-modal").classList.contains("open")) {
+          closeMapDrawer();
+        } else {
+          closeMobileSidebar();
+        }
+      });
     });
   </script>
 </body>
