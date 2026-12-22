@@ -6,8 +6,11 @@ Provides RESTful API endpoints for:
   - Restaurant Details & Statistics (/api/v1/restaurants, /api/v1/stats)
 """
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import logging
+import math
+import os
 from pathlib import Path
 import sys
 
@@ -21,13 +24,14 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.routes.chat import router as chat_router
+from app.routes.restaurant_insert import router as restaurant_test_router
 from app.routes.search import router as search_router
 from app.routes.ws_chat import router as ws_chat_router
-from app.services.search_service import get_search_engine
+from app.services.search_service import get_search_engine, refresh_search_engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("app.main")
@@ -40,10 +44,22 @@ INDEX_HTML_PATH = STATIC_DIR / "index.html"
 async def lifespan(app: FastAPI):
     """Application lifespan manager to preload SearchEngine on server startup."""
     logger.info("Preloading SearchEngine & Inverted Index on startup...")
-    _ = get_search_engine()
+    engine = get_search_engine()
+    refresh_task = None
+    if engine.loader.uses_postgres:
+        interval = float(os.getenv("RESTAURANT_REFRESH_SECONDS", "30"))
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("RESTAURANT_REFRESH_SECONDS must be a positive number.")
+        refresh_task = asyncio.create_task(refresh_search_engine(interval))
     logger.info("SearchEngine ready to handle requests.")
-    yield
-    logger.info("Shutting down application...")
+    try:
+        yield
+    finally:
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
+        logger.info("Shutting down application...")
 
 
 app = FastAPI(
@@ -71,6 +87,7 @@ app.add_middleware(
 app.include_router(search_router)
 app.include_router(chat_router)
 app.include_router(ws_chat_router)
+app.include_router(restaurant_test_router)
 
 # Mount static files
 if STATIC_DIR.exists():
@@ -84,6 +101,12 @@ def web_ui():
         with open(INDEX_HTML_PATH, "r", encoding="utf-8") as f:
             return HTMLResponse(content=f.read())
     return HTMLResponse("<h2>KLEAN Chatbot Web UI not found</h2>", status_code=404)
+
+
+@app.get("/ui/restaurant-test", response_class=FileResponse, include_in_schema=False)
+def restaurant_test_page():
+    """Serve the restaurant synchronization test form."""
+    return FileResponse(STATIC_DIR / "restaurant-test.html")
 
 
 @app.get("/", tags=["System"])

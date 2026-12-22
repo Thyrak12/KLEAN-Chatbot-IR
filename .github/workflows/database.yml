@@ -1,0 +1,92 @@
+name: PostgreSQL migrations
+
+on:
+  pull_request:
+    paths:
+      - 'db/**'
+      - 'scripts/migrate_database.sh'
+      - '.github/workflows/database.yml'
+  workflow_dispatch:
+    inputs:
+      deploy_production:
+        description: Apply to production after development passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test migrations on disposable PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: klean_ci
+          POSTGRES_USER: klean_ci
+          POSTGRES_PASSWORD: klean_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U klean_ci -d klean_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Migrate and rerun to check the recorded history
+        env:
+          FLYWAY_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/klean_ci
+          FLYWAY_USER: klean_ci
+          FLYWAY_PASSWORD: klean_ci
+        run: |
+          bash scripts/migrate_database.sh ci
+          bash scripts/migrate_database.sh ci
+
+  development:
+    name: Deploy migrations to development
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: development
+    concurrency:
+      group: klean-postgres-development
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Migrate and validate development
+        env:
+          FLYWAY_URL: ${{ secrets.FLYWAY_URL }}
+          FLYWAY_USER: ${{ secrets.FLYWAY_USER }}
+          FLYWAY_PASSWORD: ${{ secrets.FLYWAY_PASSWORD }}
+          DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
+          RESTAURANT_RELATION: ${{ vars.RESTAURANT_RELATION }}
+        run: bash scripts/migrate_database.sh development
+
+  production:
+    name: Deploy migrations to production
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_production
+    needs: development
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: klean-postgres-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Migrate and validate production
+        env:
+          FLYWAY_URL: ${{ secrets.FLYWAY_URL }}
+          FLYWAY_USER: ${{ secrets.FLYWAY_USER }}
+          FLYWAY_PASSWORD: ${{ secrets.FLYWAY_PASSWORD }}
+          DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
+          RESTAURANT_RELATION: ${{ vars.RESTAURANT_RELATION }}
+        run: bash scripts/migrate_database.sh production

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Add a test restaurant | KLEAN</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #141917;
+      --surface: #1c2420;
+      --input: #151c18;
+      --border: #38463e;
+      --text: #f0f5f1;
+      --muted: #abbab0;
+      --accent: #a2e7bd;
+      --error: #ffb9b1;
+      font: 16px/1.5 Inter, system-ui, sans-serif;
+      color: var(--text);
+      background: var(--background);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    a { color: var(--accent); text-underline-offset: 4px; }
+    button, input { font: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      background: #17201b;
+    }
+
+    .nav, main { width: min(calc(100% - 40px), 980px); margin-inline: auto; }
+    .nav { min-height: 60px; display: flex; align-items: center; gap: 24px; }
+    .nav strong { letter-spacing: .12em; }
+    .nav a { font-size: .875rem; }
+    main { padding-block: clamp(32px, 7vw, 72px); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(1.9rem, 5vw, 3rem); line-height: 1.1; letter-spacing: -.045em; }
+    h2 { font-size: 1.125rem; }
+    .intro { color: var(--muted); margin: 12px 0 28px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+
+    .panel {
+      min-width: 0;
+      padding: clamp(18px, 4vw, 26px);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+
+    .form-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .field { display: grid; gap: 6px; }
+    .field span { color: var(--muted); font-size: .8rem; font-weight: 400; }
+    label { font-size: .9rem; font-weight: 600; }
+    form { display: grid; gap: 16px; margin-top: 18px; }
+    .field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+
+    input {
+      min-width: 0;
+      min-height: 44px;
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      background: var(--input);
+    }
+
+    button, .result-links a {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 42px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      background: var(--input);
+      font-size: .875rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    button:hover, .result-links a:hover { border-color: var(--accent); }
+    button:disabled { opacity: .7; cursor: wait; }
+    .submit { justify-self: start; padding-inline: 18px; color: #102519; border-color: var(--accent); background: var(--accent); }
+    .submit:hover { background: #c2f2d5; }
+    .form-error { color: var(--error); font-size: .9rem; }
+    .status-text { color: var(--muted); margin-top: 6px; font-size: .9rem; }
+    .result { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+    .result-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    #check-again { margin-top: 16px; }
+
+    @media (max-width: 680px) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 410px) { .field-row { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="nav" aria-label="Main navigation">
+      <strong>KLEAN</strong>
+      <a href="/ui">Back to chat</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Add a test restaurant</h1>
+    <p class="intro">Insert a row in your PostgreSQL test database and watch for it to appear in search.</p>
+
+    <div class="layout">
+      <section class="panel" aria-labelledby="details-title">
+        <div class="form-heading">
+          <h2 id="details-title">Restaurant details</h2>
+          <button type="button" id="sample">Use sample</button>
+        </div>
+        <form id="restaurant-form" autocomplete="off">
+          <div class="field">
+            <label for="name">Restaurant name</label>
+            <input id="name" required maxlength="150" placeholder="Jade Noodle House">
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="category">Category</label>
+              <input id="category" required maxlength="80" value="Restaurant">
+            </div>
+            <div class="field">
+              <label for="cuisines">Cuisines <span>Optional</span></label>
+              <input id="cuisines" maxlength="300" placeholder="Khmer, Noodle Soup">
+            </div>
+          </div>
+          <div class="field">
+            <label for="address">Address <span>Optional</span></label>
+            <input id="address" maxlength="300" placeholder="Street 240, Daun Penh">
+          </div>
+          <div class="field">
+            <label for="token">Test token</label>
+            <input id="token" type="password" required aria-describedby="token-help">
+            <span id="token-help">Use the value of <code>RESTAURANT_TEST_TOKEN</code>.</span>
+          </div>
+          <p class="form-error" id="form-error" role="alert" hidden></p>
+          <button class="submit" id="submit-restaurant" type="submit">Insert restaurant</button>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="status-title">
+        <h2 id="status-title">Index status</h2>
+        <p class="status-text" id="index-status" role="status">Waiting for a restaurant to be inserted.</p>
+        <div class="result" id="result" hidden>
+          <strong id="saved-name"></strong>
+          <p class="status-text" id="saved-id"></p>
+          <div class="result-links" id="search-links" hidden>
+            <a id="search-bm25" target="_blank" rel="noopener">BM25 results</a>
+            <a id="search-vector" target="_blank" rel="noopener">Vector results</a>
+            <a id="search-hybrid" target="_blank" rel="noopener">Hybrid results</a>
+          </div>
+          <button type="button" id="check-again" hidden>Check again</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const form = document.getElementById("restaurant-form");
+    const nameInput = document.getElementById("name");
+    const categoryInput = document.getElementById("category");
+    const cuisinesInput = document.getElementById("cuisines");
+    const addressInput = document.getElementById("address");
+    const tokenInput = document.getElementById("token");
+    const submit = document.getElementById("submit-restaurant");
+    const formError = document.getElementById("form-error");
+    const indexStatus = document.getElementById("index-status");
+    const searchLinks = document.getElementById("search-links");
+    const checkAgain = document.getElementById("check-again");
+    let savedRestaurant;
+    let currentCheck = 0;
+
+    document.getElementById("sample").addEventListener("click", () => {
+      nameInput.value = `Jade Noodle Test ${Date.now().toString(36)}`;
+      categoryInput.value = "Restaurant";
+      cuisinesInput.value = "Khmer, Noodle Soup";
+      addressInput.value = "Street 240, Daun Penh";
+      tokenInput.focus();
+    });
+
+    function searchUrl(name, algorithm) {
+      return `/api/v1/search?${new URLSearchParams({ q: name, algorithm })}`;
+    }
+
+    async function waitForIndex(restaurant) {
+      const check = ++currentCheck;
+      const deadline = Date.now() + 120000;
+      indexStatus.textContent = "Saved to PostgreSQL. Waiting for the search refresh…";
+      checkAgain.hidden = true;
+      searchLinks.hidden = true;
+
+      while (check === currentCheck && Date.now() < deadline) {
+        try {
+          const response = await fetch(`/api/v1/restaurants/${restaurant.id}`, { cache: "no-store" });
+          if (check !== currentCheck) return;
+          if (response.ok) {
+            indexStatus.textContent = "Available to search.";
+            document.getElementById("search-bm25").href = searchUrl(restaurant.name, "bm25");
+            document.getElementById("search-vector").href = searchUrl(restaurant.name, "vector");
+            document.getElementById("search-hybrid").href = searchUrl(restaurant.name, "hybrid");
+            searchLinks.hidden = false;
+            return;
+          }
+        } catch {
+          // Temporary connection failures can recover before the next check.
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      if (check === currentCheck) {
+        indexStatus.textContent = "Saved to PostgreSQL. The search refresh is still pending.";
+        checkAgain.hidden = false;
+      }
+    }
+
+    checkAgain.addEventListener("click", () => waitForIndex(savedRestaurant));
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      formError.hidden = true;
+      submit.disabled = true;
+      submit.textContent = "Inserting…";
+      try {
+        const response = await fetch("/api/v1/test/restaurants", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenInput.value.trim()}` },
+          body: JSON.stringify({
+            name: nameInput.value.trim(),
+            category: categoryInput.value.trim(),
+            sub_category: cuisinesInput.value.split(",").map(value => value.trim()).filter(Boolean),
+            address: addressInput.value.trim() || null,
+          }),
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          const message = typeof body.detail === "string" ? body.detail : "Check the length and content of the restaurant fields.";
+          throw new Error(message);
+        }
+        savedRestaurant = body;
+        document.getElementById("saved-name").textContent = body.name;
+        document.getElementById("saved-id").textContent = `Restaurant ID ${body.id}`;
+        document.getElementById("result").hidden = false;
+        form.reset();
+        waitForIndex(body);
+      } catch (error) {
+        formError.textContent = error.message || "Could not insert the restaurant.";
+        formError.hidden = false;
+      } finally {
+        submit.disabled = false;
+        submit.textContent = "Insert restaurant";
+      }
+    });
+  </script>
+</body>
+</html>

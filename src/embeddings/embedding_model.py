@@ -8,7 +8,11 @@ import logging
 from typing import List, Optional, Union
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
+
+try:
+    from sentence_transformers import SentenceTransformer
+except (ImportError, OSError):
+    SentenceTransformer = None
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,8 @@ class EmbeddingModel:
             passage_prefix: Prefix added to document texts for symmetric models like E5.
             query_prefix: Prefix added to user queries for symmetric models like E5.
         """
+        if SentenceTransformer is None:
+            raise RuntimeError("Sentence Transformers is unavailable")
         self.model_name = model_name
         self.device = device
         self.passage_prefix = passage_prefix
