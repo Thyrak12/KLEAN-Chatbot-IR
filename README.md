@@ -336,6 +336,97 @@ Install requirements:
 pip install -r requirements.txt
 ```
 
+### Use PostgreSQL for restaurant search and chat
+
+Set `DATABASE_URL` in the local `.env` for development and in the deployment's secret settings for production. `RESTAURANT_RELATION` defaults to `public.restaurants`. It can point to a table or a view. PostgreSQL connection or schema errors stop startup and the offline index builder. Omit `DATABASE_URL` to use the bundled dataset.
+
+Inspect the database with `psql` and `\d+ schema.table`. Both environments need the following app-facing columns. If the existing table uses different names or types, have the database owner expose them through a view and set `RESTAURANT_RELATION` to its qualified name. For fields the database does not store, the view can return a typed `NULL`, such as `NULL::text AS website`.
+
+| Column | App-facing type |
+| --- | --- |
+| `id` | Stable, unique integer in the range `-9007199254740991` to `9007199254740991` |
+| `name`, `category` | Non-empty text |
+| `sub_category` | `text[]` or a JSON array of strings. `NULL` becomes an empty list. |
+| `address`, `postal_code`, `website`, `phone`, `email` | Nullable text |
+| `social_media` | Nullable `jsonb` |
+| `latitude`, `longitude` | Nullable numeric coordinates in decimal degrees |
+
+For a UUID primary key, expose an existing stable integer key or join a permanent UUID-to-integer mapping maintained by the database owner. The integer ID must stay attached to the same restaurant across updates and deletions so saved chat references remain valid.
+
+#### Create a separate development database
+
+Create an empty `klean_dev` database on your local PostgreSQL server or your hosting provider. Give a dedicated migration role ownership of the development database or the privileges needed to apply the migration SQL. For example, as your local PostgreSQL administrator:
+
+```bash
+createuser --pwprompt klean_migrator_dev
+createdb --owner=klean_migrator_dev klean_dev
+```
+
+Run the database workflow below to apply the schema if GitHub Actions can reach your development database. For a localhost database, set `FLYWAY_URL=jdbc:postgresql://localhost:5432/klean_dev`, `FLYWAY_USER=klean_migrator_dev`, and `FLYWAY_PASSWORD` in your local shell. With Flyway installed, run:
+
+```bash
+flyway -locations=filesystem:db/migrations -table=klean_schema_history -defaultSchema=public \
+  -placeholders.restaurantSchema=public -placeholders.restaurantTable=restaurants migrate
+```
+
+The initial migration creates `public.restaurants`. Load the fixture with `psql -d klean_dev -v ON_ERROR_STOP=1 -f db/seed_dev.sql` using an account with write access, then connect as a database administrator and grant the chatbot its read access.
+
+```sql
+CREATE ROLE klean_chatbot_dev LOGIN;
+\password klean_chatbot_dev
+GRANT CONNECT ON DATABASE klean_dev TO klean_chatbot_dev;
+GRANT USAGE ON SCHEMA public TO klean_chatbot_dev;
+GRANT SELECT ON public.restaurants TO klean_chatbot_dev;
+```
+
+Use the read-only role's connection URL in `.env` (see `.env.example`). The app reads one PostgreSQL snapshot at startup and at each `RESTAURANT_REFRESH_SECONDS` interval (30 seconds by default). Committed inserts, edits, and deletes appear in search and chat after the next successful refresh. The app rebuilds the lexical index and BM25 statistics when searchable text changes. It embeds only new or changed passages and removes deleted or superseded FAISS vectors. Metadata-only edits reuse both indexes. Each worker polls independently and publishes its indexes together. An open WebSocket uses the latest published snapshot on its next message.
+
+The app writes the FAISS index and its passage fingerprints atomically to `faiss-corpus.zip` under `vector_db/postgres/`. Point `POSTGRES_VECTOR_DIR` at a writable persistent directory for each environment. At startup the app rebuilds BM25 from PostgreSQL and reuses saved vectors for unchanged passages, including after edits made while it was offline. `python scripts/build_vector_db.py` can prepare or update the same file before startup. Add `--force` to regenerate all embeddings.
+
+If a PostgreSQL read fails, the app logs the error and continues serving the last published snapshot. If FAISS synchronization fails, hybrid search and chat use BM25 with the latest restaurant data. The app retries at the next poll in either case and restores hybrid RRF when FAISS is ready.
+
+#### Insert a restaurant from the test UI
+
+Set `DATABASE_URL` to your development database's reader connection. Set `RESTAURANT_TEST_WRITE_DATABASE_URL` to a writer connection for the same database. The writer needs `INSERT` on the restaurant fields used in the form and `SELECT` on `id` for `RETURNING id`. Set `RESTAURANT_TEST_TOKEN` to a random value such as the output of `openssl rand -hex 24`. The test API is disabled unless both test settings are present.
+
+Start the backend, open `/ui`, and choose **Add test restaurant** in the sidebar. Select **Use sample** or enter your own values, enter the test token, and click **Insert restaurant**. The page shows the committed ID and waits for the regular search refresh. Open the BM25, vector, or hybrid search results when the row becomes available. Set `RESTAURANT_REFRESH_SECONDS=2` in development for a shorter wait.
+
+#### Verify development before deploying
+
+1. Search `/api/v1/search?q=amber&algorithm=bm25` and `/api/v1/search?q=amber&algorithm=vector`. Open `/ui`, ask for noodle soup in Daun Penh, and keep the chat open. `LLM_PROVIDER=mock` lets you verify the retrieval and chat wiring locally without an external LLM call.
+2. As the development database owner, run `UPDATE public.restaurants SET name = 'Jade Noodle House', address = 'Street 178, Daun Penh' WHERE name = 'Amber Noodle House';`. After the app logs that it published refreshed indexes, search for `jade` and ask “What is its address?” in the open chat. The source card should show the new name and address.
+3. As the development database owner, run `DELETE FROM public.restaurants WHERE name = 'Jade Noodle House';`. Wait for the refresh, then confirm the deleted ID is gone from search and chat sources and `/api/v1/restaurants/{id}` returns `404`.
+4. In production, use your existing database and grant the chatbot role `CONNECT`, schema `USAGE`, and `SELECT` on the app-facing relation. For a remote connection, set `sslmode=verify-full` and `sslrootcert` to the path of your provider's CA certificate in the production `DATABASE_URL`. Use the hostname in the server certificate. See the [PostgreSQL TLS documentation](https://www.postgresql.org/docs/current/libpq-ssl.html).
+
+To run the automated direct-SQL test, set `KLEAN_TEST_POSTGRES_DSN` to a disposable PostgreSQL database with schema creation privileges and run `python -m pytest tests/test_postgres_refresh.py`. The test creates its own schema and exercises committed inserts, updates, and deletes through one running FastAPI instance with multilingual E5 and FAISS.
+
+#### Deploy database migrations with GitHub Actions
+
+[The PostgreSQL workflow](.github/workflows/database.yml) uses Flyway. A pull request that changes database files runs migrations twice against a disposable PostgreSQL instance and validates the migration history. A manual run on `main` applies the same SQL to development. If you select `deploy_production`, the workflow continues to production after development succeeds. Enable required reviewers on the production environment if your GitHub plan supports that protection.
+
+In **Settings → Environments**, configure `development` and `production` with the following values. Each environment points to its own database. Use a direct database endpoint reachable from the runner. For a private database, run the deployment jobs on a Linux runner on the same private network with Docker and `jq` installed.
+
+| Setting | Where | Value |
+| --- | --- | --- |
+| `FLYWAY_URL` | Environment secret | Migration URL such as `jdbc:postgresql://db.example.com:5432/klean?sslmode=verify-full&sslrootcert=/flyway/ca.crt` |
+| `FLYWAY_USER`, `FLYWAY_PASSWORD` | Environment secrets | Role that can manage `public.klean_schema_history`, read the app-facing relation, and apply the project migrations |
+| `DB_CA_CERT` | Environment secret | Provider CA in PEM format for the JDBC URL above |
+| `RESTAURANT_RELATION` | Environment variable | Same table or view as the app uses in this environment. Defaults to `public.restaurants`. |
+| `DATABASE_URL` | App deployment secret | Normal `postgresql://` URL using the separate read-only chatbot role |
+
+**First release to an existing database.** Take or confirm a restorable backup. Inspect the actual table and constraints with `\d+ schema.table` and compare the schema to `V1__create_restaurants.sql`. If it matches V1, set the migration connection settings for that database in an authorized shell and record the baseline once:
+
+```bash
+flyway -locations=filesystem:db/migrations -table=klean_schema_history -defaultSchema=public \
+  -baselineVersion=1 baseline
+```
+
+For a remote baseline from a local shell, use the local path of the provider CA in `FLYWAY_URL`. If the actual production schema differs, align the versioned SQL with that schema and test against a development copy before choosing a baseline. Include a migration for the app-facing view if a column or ID mapping is required. The workflow checks that production already has a Flyway version before applying changes. [Flyway baseline documentation](https://documentation.red-gate.com/flyway/reference/commands/baseline)
+
+Run **Actions → PostgreSQL migrations → Run workflow** with the production option off first. Verify development search and chat using the chatbot role. After testing that same revision, run with the production option on. Once the production schema succeeds, deploy the backend with its read-only `DATABASE_URL`, then check `/api/v1/search` and `/api/v1/chat`. The backend creates BM25 and FAISS from the target database.
+
+Put future changes in new files such as `V2__add_restaurant_field.sql`. Keep applied migrations intact so Flyway can validate their checksums. Coordinate breaking schema changes across releases by adding the new structure first, deploying the app and backfilling, then removing retired fields in a later migration. Keep sample rows in `db/seed_dev.sql` for development.
+
 ### 2. Run Unit Tests
 
 Execute the full automated test suite across all 8 phases (69 tests):

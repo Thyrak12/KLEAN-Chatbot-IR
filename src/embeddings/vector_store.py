@@ -4,18 +4,34 @@ Manages FAISS inner-product index for normalized cosine similarity search,
 vector insertions, top-k retrievals, and ID mappings.
 """
 
+import hashlib
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
+from zipfile import BadZipFile, ZipFile
 
-import faiss
 import numpy as np
+
+try:
+    import faiss
+except (ImportError, OSError):
+    faiss = None
+
+if TYPE_CHECKING:
+    from src.embeddings.embedding_model import EmbeddingModel
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_INDEX_PATH = Path(__file__).resolve().parent.parent.parent / "vector_db" / "faiss_index.bin"
 DEFAULT_METADATA_PATH = Path(__file__).resolve().parent.parent.parent / "vector_db" / "index_metadata.json"
+POSTGRES_INDEX_FILENAME = "faiss-corpus.zip"
+
+
+def postgres_vector_dir() -> Path:
+    return Path(os.getenv("POSTGRES_VECTOR_DIR") or DEFAULT_INDEX_PATH.parent / "postgres")
 
 
 class VectorStore:
@@ -27,6 +43,8 @@ class VectorStore:
         Args:
             dimension: Dimensionality of vectors (default 384 for multilingual-e5-small).
         """
+        if faiss is None:
+            raise RuntimeError("FAISS is unavailable")
         self.dimension = dimension
         # faiss.IndexFlatIP computes inner products. When vectors are L2-normalized,
         # inner product is mathematically identical to cosine similarity!
@@ -35,6 +53,8 @@ class VectorStore:
         self.idx_to_doc_id: List[int] = []
         # Restaurant doc_id -> Position in FAISS
         self.doc_id_to_idx: Dict[int, int] = {}
+        self._model_key: Optional[Tuple[str, str, int]] = None
+        self._passage_hashes: Dict[int, str] = {}
 
     def add(self, vectors: np.ndarray, doc_ids: List[int]) -> None:
         """Insert normalized vectors and their corresponding restaurant doc_ids into FAISS.
@@ -47,6 +67,9 @@ class VectorStore:
             raise ValueError(
                 f"Mismatch: got {len(vectors)} vectors but {len(doc_ids)} doc_ids."
             )
+        unique_ids = set(doc_ids)
+        if len(unique_ids) != len(doc_ids) or unique_ids.intersection(self.doc_id_to_idx):
+            raise ValueError("FAISS restaurant IDs must be unique")
 
         if vectors.dtype != np.float32:
             vectors = vectors.astype(np.float32)
@@ -102,6 +125,165 @@ class VectorStore:
         """Total vectors stored in index."""
         return self.index.ntotal
 
+    @classmethod
+    def for_corpus(
+        cls,
+        corpus: Dict[int, str],
+        model: "EmbeddingModel",
+        directory: Path,
+        *,
+        previous: Optional["VectorStore"] = None,
+        save: bool = False,
+        force: bool = False,
+    ) -> "VectorStore":
+        """Synchronize a copy of the last indexed corpus with the current passages."""
+        if faiss is None:
+            raise RuntimeError("FAISS is unavailable")
+        model_key = (model.model_name, model.passage_prefix, model.get_dimension())
+        passage_hashes = {
+            doc_id: hashlib.sha256(passage.encode("utf-8")).hexdigest()
+            for doc_id, passage in corpus.items()
+        }
+        path = directory / POSTGRES_INDEX_FILENAME
+        base = None
+        if not force:
+            if previous is not None and previous._model_key == model_key:
+                base = previous
+            else:
+                base = cls._read_corpus_index(path, model_key)
+        if base is not None and base._passage_hashes == passage_hashes:
+            return base
+
+        store = None
+        if base is None and not force:
+            store = cls._read_legacy_corpus_index(corpus, model_key, directory)
+        if store is None:
+            old_hashes = base._passage_hashes if base is not None else {}
+            changed_ids = sorted(
+                doc_id for doc_id, fingerprint in passage_hashes.items()
+                if old_hashes.get(doc_id) != fingerprint
+            )
+            removed_ids = old_hashes.keys() - corpus.keys()
+            if base is not None:
+                store = base._clone_without(removed_ids.union(changed_ids))
+            else:
+                store = cls(dimension=model_key[2])
+            if changed_ids:
+                vectors = model.encode_passages([corpus[doc_id] for doc_id in changed_ids])
+                store.add(vectors, changed_ids)
+            logger.info(
+                "Synchronized FAISS with %d new or changed passages and %d deletions.",
+                len(changed_ids), len(removed_ids),
+            )
+
+        store._model_key = model_key
+        store._passage_hashes = passage_hashes
+        if save:
+            store._write_corpus_index(path)
+        return store
+
+    def _clone_without(self, doc_ids: Set[int]) -> "VectorStore":
+        """Remove obsolete positions on a private copy while requests use the original."""
+        store = VectorStore(dimension=self.dimension)
+        store.index = faiss.clone_index(self.index)
+        positions = [self.doc_id_to_idx[doc_id] for doc_id in doc_ids if doc_id in self.doc_id_to_idx]
+        if positions:
+            removed = store.index.remove_ids(np.asarray(positions, dtype=np.int64))
+            if removed != len(positions):
+                raise RuntimeError("FAISS did not remove all superseded restaurant vectors")
+        # IndexFlatIP compacts the remaining vectors in their original order.
+        store._set_doc_ids([doc_id for doc_id in self.idx_to_doc_id if doc_id not in doc_ids])
+        return store
+
+    def _set_doc_ids(self, doc_ids: List[int]) -> None:
+        self.idx_to_doc_id = doc_ids
+        self.doc_id_to_idx = {doc_id: pos for pos, doc_id in enumerate(doc_ids)}
+
+    @classmethod
+    def _from_corpus_index(cls, index, ids: List[int], dimension: int) -> "VectorStore":
+        if (
+            not isinstance(index, faiss.IndexFlat)
+            or index.d != dimension
+            or index.ntotal != len(ids)
+            or index.metric_type != faiss.METRIC_INNER_PRODUCT
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("FAISS index does not match restaurant IDs, dimension, or metric")
+        store = cls(dimension=dimension)
+        store.index = index
+        store._set_doc_ids(ids)
+        return store
+
+    @classmethod
+    def _read_corpus_index(
+        cls, path: Path, model_key: Tuple[str, str, int],
+    ) -> Optional["VectorStore"]:
+        try:
+            with ZipFile(path) as archive:
+                metadata = json.loads(archive.read("index_metadata.json"))
+                if metadata["model"] != list(model_key):
+                    return None
+                documents = metadata["documents"]
+                ids = [doc_id for doc_id, _ in documents]
+                passage_hashes = dict(documents)
+                if not all(type(doc_id) is int and isinstance(passage_hashes[doc_id], str) for doc_id in ids):
+                    raise ValueError("Invalid FAISS passage metadata")
+                data = np.frombuffer(archive.read("faiss_index.bin"), dtype=np.uint8)
+                index = faiss.deserialize_index(data)
+            store = cls._from_corpus_index(index, ids, model_key[2])
+        except FileNotFoundError:
+            return None
+        except (BadZipFile, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.warning("Rebuilding unreadable FAISS corpus index %s: %s", path, exc)
+            return None
+        store._model_key = model_key
+        store._passage_hashes = passage_hashes
+        logger.info("Loaded FAISS index for %d restaurant documents from %s", len(ids), path)
+        return store
+
+    @classmethod
+    def _read_legacy_corpus_index(
+        cls, corpus: Dict[int, str], model_key: Tuple[str, str, int], directory: Path,
+    ) -> Optional["VectorStore"]:
+        """Import a prebuilt PostgreSQL index whose filename identifies the full corpus."""
+        documents = sorted(corpus.items())
+        fingerprint = hashlib.sha256(json.dumps(
+            [model_key[0], model_key[1], documents], ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        path = directory / f"faiss-{fingerprint}.bin"
+        if not path.is_file():
+            return None
+        try:
+            store = cls._from_corpus_index(
+                faiss.read_index(str(path)), [doc_id for doc_id, _ in documents], model_key[2],
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Rebuilding unreadable FAISS corpus index %s: %s", path, exc)
+            return None
+        logger.info("Loaded legacy FAISS corpus index from %s", path)
+        return store
+
+    def _write_corpus_index(self, path: Path) -> None:
+        """Replace the vector data and its ID mapping together, including across workers."""
+        metadata = {
+            "model": self._model_key,
+            "documents": [(doc_id, self._passage_hashes[doc_id]) for doc_id in self.idx_to_doc_id],
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temp:
+            staged = Path(temp.name)
+        try:
+            with staged.open("wb") as output:
+                with ZipFile(output, "w") as archive:
+                    archive.writestr("index_metadata.json", json.dumps(metadata))
+                    archive.writestr("faiss_index.bin", faiss.serialize_index(self.index).tobytes())
+                output.flush()
+                os.fsync(output.fileno())
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+        logger.info("Saved FAISS corpus index to %s", path)
+
     def save(
         self,
         index_path: Optional[Union[str, Path]] = None,
@@ -147,10 +329,7 @@ class VectorStore:
         dimension = metadata.get("dimension", 384)
         store = cls(dimension=dimension)
         store.index = faiss.read_index(str(idx_p))
-        store.idx_to_doc_id = metadata.get("idx_to_doc_id", [])
-        store.doc_id_to_idx = {
-            doc_id: pos for pos, doc_id in enumerate(store.idx_to_doc_id)
-        }
+        store._set_doc_ids(metadata.get("idx_to_doc_id", []))
 
         logger.info("Loaded VectorStore from %s with %d vectors", idx_p, store.index.ntotal)
         return store

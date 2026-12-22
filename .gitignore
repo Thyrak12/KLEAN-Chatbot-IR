@@ -28,6 +28,7 @@ ENV/
 # Vector database binaries & local models
 vector_db/*.bin
 vector_db/*.index
+vector_db/postgres/
 !vector_db/.gitkeep
 
 # Outputs and logs

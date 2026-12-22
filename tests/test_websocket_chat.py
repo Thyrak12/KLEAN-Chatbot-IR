@@ -38,8 +38,10 @@ class TestWebSocketChat(unittest.TestCase):
         with self.client.websocket_connect("/ws/chat") as websocket:
             handshake = websocket.receive_json()
             self.assertEqual(handshake["type"], "connected")
-            self.assertIn("Hybrid IR", handshake["message"])
-            self.assertEqual(handshake["retrieval_system"], "Hybrid RRF (BM25 + FAISS)")
+            expected = "Hybrid RRF (BM25 + FAISS)" if self.engine.hybrid_retriever else "BM25"
+            self.assertEqual(handshake["retrieval_system"], expected)
+            self.assertIn(expected, handshake["message"])
+            self.assertEqual(handshake["active_llm"], "MockLLMClient")
 
     def test_websocket_chat_streaming_flow(self):
         """Test full query-retrieve-stream flow over WebSocket."""
