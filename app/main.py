@@ -24,10 +24,11 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.routes.chat import router as chat_router
+from app.routes.restaurant_insert import router as restaurant_test_router
 from app.routes.search import router as search_router
 from app.routes.ws_chat import router as ws_chat_router
 from app.services.search_service import get_search_engine, refresh_search_engine
@@ -86,6 +87,7 @@ app.add_middleware(
 app.include_router(search_router)
 app.include_router(chat_router)
 app.include_router(ws_chat_router)
+app.include_router(restaurant_test_router)
 
 # Mount static files
 if STATIC_DIR.exists():
@@ -99,6 +101,12 @@ def web_ui():
         with open(INDEX_HTML_PATH, "r", encoding="utf-8") as f:
             return HTMLResponse(content=f.read())
     return HTMLResponse("<h2>KLEAN Chatbot Web UI not found</h2>", status_code=404)
+
+
+@app.get("/ui/restaurant-test", response_class=FileResponse, include_in_schema=False)
+def restaurant_test_page():
+    """Serve the restaurant synchronization test form."""
+    return FileResponse(STATIC_DIR / "restaurant-test.html")
 
 
 @app.get("/", tags=["System"])

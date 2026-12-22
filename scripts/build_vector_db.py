@@ -1,6 +1,6 @@
 """Precompute and persist dense embeddings and FAISS index for all restaurants.
 
-With PostgreSQL, writes a FAISS index keyed to the loaded corpus under
+With PostgreSQL, synchronizes the persistent FAISS index under
 vector_db/postgres/ or POSTGRES_VECTOR_DIR. With a bundled dataset, generates:
   - vector_db/embeddings.npy
   - vector_db/embedding_metadata.json
@@ -47,7 +47,7 @@ def build_vector_database(force_regenerate: bool = False):
         store = VectorStore.for_corpus(
             corpus, model, postgres_vector_dir(), save=True, force=force_regenerate,
         )
-        logger.info("PostgreSQL corpus index ready with %d vectors.", store.total_vectors)
+        logger.info("Persistent PostgreSQL index ready with %d vectors.", store.total_vectors)
         return
 
     vector_dir = PROJECT_ROOT / "vector_db"

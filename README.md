@@ -379,9 +379,17 @@ GRANT USAGE ON SCHEMA public TO klean_chatbot_dev;
 GRANT SELECT ON public.restaurants TO klean_chatbot_dev;
 ```
 
-Use the read-only role's connection URL in `.env` (see `.env.example`). The app reads PostgreSQL at startup and checks for changes every 30 seconds by default. It publishes the rebuilt BM25 and FAISS indexes together. A WebSocket already connected uses the latest published indexes on its next message. If a refresh fails, the app logs the error, serves the last successful snapshot, and retries at the next interval. Each app worker checks for changes independently.
+Use the read-only role's connection URL in `.env` (see `.env.example`). The app reads one PostgreSQL snapshot at startup and at each `RESTAURANT_REFRESH_SECONDS` interval (30 seconds by default). Committed inserts, edits, and deletes appear in search and chat after the next successful refresh. The app rebuilds the lexical index and BM25 statistics when searchable text changes. It embeds only new or changed passages and removes deleted or superseded FAISS vectors. Metadata-only edits reuse both indexes. Each worker polls independently and publishes its indexes together. An open WebSocket uses the latest published snapshot on its next message.
 
-To prebuild FAISS before starting the app, run `python scripts/build_vector_db.py` with the same environment settings. PostgreSQL indexes are stored under `vector_db/postgres/` by default. Set `POSTGRES_VECTOR_DIR` to use separate locations if you build multiple environments on the same host. The app loads a matching index when available and builds it in memory when the restaurant corpus has changed.
+The app writes the FAISS index and its passage fingerprints atomically to `faiss-corpus.zip` under `vector_db/postgres/`. Point `POSTGRES_VECTOR_DIR` at a writable persistent directory for each environment. At startup the app rebuilds BM25 from PostgreSQL and reuses saved vectors for unchanged passages, including after edits made while it was offline. `python scripts/build_vector_db.py` can prepare or update the same file before startup. Add `--force` to regenerate all embeddings.
+
+If a PostgreSQL read fails, the app logs the error and continues serving the last published snapshot. If FAISS synchronization fails, hybrid search and chat use BM25 with the latest restaurant data. The app retries at the next poll in either case and restores hybrid RRF when FAISS is ready.
+
+#### Insert a restaurant from the test UI
+
+Set `DATABASE_URL` to your development database's reader connection. Set `RESTAURANT_TEST_WRITE_DATABASE_URL` to a writer connection for the same database. The writer needs `INSERT` on the restaurant fields used in the form and `SELECT` on `id` for `RETURNING id`. Set `RESTAURANT_TEST_TOKEN` to a random value such as the output of `openssl rand -hex 24`. The test API is disabled unless both test settings are present.
+
+Start the backend, open `/ui`, and choose **Add test restaurant** in the sidebar. Select **Use sample** or enter your own values, enter the test token, and click **Insert restaurant**. The page shows the committed ID and waits for the regular search refresh. Open the BM25, vector, or hybrid search results when the row becomes available. Set `RESTAURANT_REFRESH_SECONDS=2` in development for a shorter wait.
 
 #### Verify development before deploying
 
@@ -389,6 +397,8 @@ To prebuild FAISS before starting the app, run `python scripts/build_vector_db.p
 2. As the development database owner, run `UPDATE public.restaurants SET name = 'Jade Noodle House', address = 'Street 178, Daun Penh' WHERE name = 'Amber Noodle House';`. After the app logs that it published refreshed indexes, search for `jade` and ask “What is its address?” in the open chat. The source card should show the new name and address.
 3. As the development database owner, run `DELETE FROM public.restaurants WHERE name = 'Jade Noodle House';`. Wait for the refresh, then confirm the deleted ID is gone from search and chat sources and `/api/v1/restaurants/{id}` returns `404`.
 4. In production, use your existing database and grant the chatbot role `CONNECT`, schema `USAGE`, and `SELECT` on the app-facing relation. For a remote connection, set `sslmode=verify-full` and `sslrootcert` to the path of your provider's CA certificate in the production `DATABASE_URL`. Use the hostname in the server certificate. See the [PostgreSQL TLS documentation](https://www.postgresql.org/docs/current/libpq-ssl.html).
+
+To run the automated direct-SQL test, set `KLEAN_TEST_POSTGRES_DSN` to a disposable PostgreSQL database with schema creation privileges and run `python -m pytest tests/test_postgres_refresh.py`. The test creates its own schema and exercises committed inserts, updates, and deletes through one running FastAPI instance with multilingual E5 and FAISS.
 
 #### Deploy database migrations with GitHub Actions
 

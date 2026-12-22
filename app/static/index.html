@@ -221,6 +221,8 @@
       background: var(--bg-card);
     }
 
+    a.sidebar-pill-btn { text-decoration: none; }
+
     .status-badge {
       display: flex;
       align-items: center;
@@ -1009,6 +1011,9 @@
     </div>
 
     <div class="sidebar-footer">
+      <a class="sidebar-pill-btn" href="/ui/restaurant-test">
+        <span aria-hidden="true">＋</span> Add test restaurant
+      </a>
       <button class="sidebar-pill-btn" id="open-map-btn">
         <span>🗺️</span> View Phnom Penh Map
       </button>
@@ -1017,7 +1022,7 @@
       </button>
       <div class="status-badge">
         <div class="status-dot" id="ws-status-dot"></div>
-        <span id="ws-status-text">Connected to Hybrid RRF</span>
+        <span id="ws-status-text">Connecting…</span>
       </div>
     </div>
   </aside>
@@ -1133,7 +1138,7 @@
 
       ws.onopen = () => {
         dot.classList.remove("disconnected");
-        text.innerText = "Connected to Hybrid RRF";
+        text.innerText = "Connected";
       };
 
       ws.onclose = () => {
@@ -1160,7 +1165,7 @@
     // ================= WEBSOCKET MESSAGE HANDLER =================
     function handleWebSocketMessage(msg) {
       if (msg.type === "connected") {
-        console.log("WS Handshake:", msg);
+        document.getElementById("ws-status-text").textContent = `Connected to ${msg.retrieval_system}`;
       } else if (msg.type === "status") {
         updateStreamingStatus(msg.message);
       } else if (msg.type === "sources") {

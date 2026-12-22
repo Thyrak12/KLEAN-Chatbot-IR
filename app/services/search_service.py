@@ -29,7 +29,7 @@ def set_search_engine(engine: SearchEngine) -> None:
 
 
 async def refresh_search_engine(interval: float) -> None:
-    """Publish fully rebuilt PostgreSQL snapshots while the app is serving traffic."""
+    """Synchronize and publish PostgreSQL snapshots while the app is serving traffic."""
     while True:
         await asyncio.sleep(interval)
         engine = get_search_engine()
@@ -40,4 +40,7 @@ async def refresh_search_engine(interval: float) -> None:
         else:
             if refreshed is not engine and get_search_engine() is engine:
                 set_search_engine(refreshed)
-                logger.info("Published refreshed restaurant indexes for %d records.", len(refreshed.records))
+                logger.info(
+                    "Published restaurant indexes for %d records (%s).",
+                    len(refreshed.records), refreshed.rag_pipeline.retrieval_name,
+                )
